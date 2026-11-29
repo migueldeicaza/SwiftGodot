@@ -536,15 +536,20 @@ func generateMethod(_ p: Printer, method: MethodDefinition, className: String, c
             && builtinGodotTypeNames[godotReturnType] == .isClass
     }
 
-    /// True when Godot will expect a real, allocated, empty `Array`instead of zeroed storage.
+    /// True when Godot can expect a real, allocated, empty `Array` instead of zeroed storage.
     ///
     /// The JSON reports C++ returns of `Vector<Variant>`, `Vector<RID>` and `Vector<Plane>` as a
-    /// plain `Array` (`Animation.method_track_get_params`, `RenderingServer.compositor_get_compositor_effects`…).
+    /// plain `Array` (`Animation.method_track_get_params`, for example).
     /// Their ptrcall encoder, `PtrToArgVectorFromArray::encode` (`core/variant/method_ptrcall.h`)
-    /// calls `resize` on the caller's `Array` instead of assigning to it. So if we give them zeroed storage as the JSON suggests
-    /// Godot dereference a null `ArrayPrivate`. Methods which return `Array` and `TypedArray<T>`
-    /// use assignment instead so a zeroed storage for those is fine.
-	/// This approach is modeled after the way godot-cpp handles this problem.
+    /// calls `resize` on the caller's `Array` instead of assigning to it. So if we give them zeroed
+    /// storage, Godot dereferences a null `ArrayPrivate`.
+    ///
+    /// Methods which really return `Array` use assignment, so zeroed storage would be fine for them,
+    /// but the JSON does not let us tell the two cases apart. Every plain `Array` return therefore
+    /// gets constructed storage, at the cost of one empty array that the assignment releases.
+    /// `TypedArray<T>` returns are reported as `typedarray::` and always use assignment, so they
+    /// keep the zeroed storage.
+    /// This approach is modeled after the way godot-cpp handles this problem.
     func returnNeedsConstructedArrayStorage(godotReturnType: String) -> Bool {
         !method.isVararg && godotReturnType == "Array"
     }
