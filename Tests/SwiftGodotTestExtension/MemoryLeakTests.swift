@@ -400,6 +400,42 @@ final class MemoryLeakTests {
         return after-before
     }
 
+    /// A plain `Array` return gets constructed storage (see `returnNeedsConstructedArrayStorage`
+    /// in the generator). Godot must release that empty array, both when it assigns the result
+    /// (`Shortcut.events`) and when it resizes it in place (`Animation.methodTrackGetParams`).
+    func test_array_return_storage_leak() {
+        let shortcut = Shortcut()
+        let events = VariantArray()
+        events.append(Variant(InputEventKey()))
+        shortcut.events = events
+
+        let animation = Animation()
+        let track = animation.addTrack(type: .method)
+        let key = VariantDictionary()
+        key["method"] = Variant(StringName("play"))
+        let args = VariantArray()
+        args.append(Variant(3))
+        key["args"] = Variant(args)
+        let keyIdx = animation.trackInsertKey(trackIdx: track, time: 0, key: Variant(key))
+        assertTrue(keyIdx >= 0, "Godot accepted the method key")
+
+        func oneIteration() {
+            assertEqual(shortcut.events.count, 1)
+            assertEqual(animation.methodTrackGetParams(trackIdx: track, keyIdx: 0).count, 1)
+        }
+
+        // Warm-up, in case the code path performs one-time permanent allocations.
+        for _ in 0 ..< 5 {
+            oneIteration()
+        }
+
+        checkLeaks {
+            for _ in 0 ..< 100 {
+                oneIteration()
+            }
+        }
+    }
+
     /// Async counterpart of ``checkLeaks(useUnoReverseCard:_:)``.
     ///
     /// Reports the object-count delta separately from the byte delta: awaiting a signal
