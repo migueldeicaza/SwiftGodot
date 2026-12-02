@@ -17,9 +17,11 @@ import GDExtension
 /// The global actor for code that must run on Godot's main thread.
 ///
 /// Its jobs run at the start of each frame, from `SceneTree`'s `process_frame` signal,
-/// before any node's `_process`.  Nothing has to be set up: on Godot 4.5 and later the
-/// main loop's startup callback starts the executor, and on earlier versions the first job
-/// queued does.
+/// before any node's `_process`.  On Godot 4.5 and later they also run once more after
+/// every `_process`, from the main loop's frame callback. A task resumed during
+/// processing continues before the frame is drawn.  No setup is required, on Godot 4.5
+/// and later the main loop's startup callback starts the executor, and on earlier versions
+/// the first job queued does.
 ///
 /// ```swift
 /// @Callable
@@ -88,8 +90,10 @@ public enum GodotMainActorHooks {
 final class GodotMainActorExecutor: SerialExecutor, @unchecked Sendable {
     static let shared = GodotMainActorExecutor()
 
-    /// How long a drain waits for resumed tasks still on their way to this executor.
-    static let arrivalTimeout: TimeInterval = 0.02
+    /// How long a drain waits for resumed tasks still on their way to this executor.  They
+    /// normally arrive within a fraction of a millisecond. A longer delay means the global
+    /// executor's threads are all busy, and waiting for them would only stall the frame.
+    static let arrivalTimeout: TimeInterval = 0.005
 
     private enum PumpState {
         /// No pump; the next job requests one.
@@ -109,6 +113,10 @@ final class GodotMainActorExecutor: SerialExecutor, @unchecked Sendable {
     private var inFlight = 0
     private var pumpState = PumpState.none
     private var isDraining = false
+    /// Set when a drain gave up waiting for arrivals, and cleared once every one of them
+    /// has arrived.  While set, drains do not wait. A busy thread pool causes a single stall
+    private var arrivalsAreLate = false
+    private var reportedLateArrivals = false
     private var frameStartedHook: (() -> Void)?
     private var shuttingDownHook: (() -> Void)?
 
@@ -116,6 +124,8 @@ final class GodotMainActorExecutor: SerialExecutor, @unchecked Sendable {
     private var pumpCallable: Callable?
     private var pumpTarget: Object?
     private var drainsFromTree = false
+    /// The process frame `frameStartedHook` last ran for.
+    private var lastStartedFrame: UInt?
     nonisolated(unsafe) private var mainThread: Thread?
 
     func enqueue(_ job: consuming ExecutorJob) {
@@ -217,14 +227,18 @@ final class GodotMainActorExecutor: SerialExecutor, @unchecked Sendable {
         condition.unlock()
     }
 
-    /// The main loop's per-frame callback.  It runs after every `_process`, so it only
-    /// drains when `process_frame`, which runs before them, is not available.
+    /// The main loop's per-frame callback, which runs after every `_process`. 
+    /// `process_frame` means this frame has already started, so we drain what was queued
+    /// during processing. For instance, tasks resumed by signals emitted from `_process`.
+    /// Otherwise this is just starting the frame.
     func mainLoopFrame() {
-        guard !drainsFromTree else { return }
         condition.lock()
         let installed = pumpState == .installed
         condition.unlock()
-        if installed {
+        guard installed else { return }
+        if drainsFromTree {
+            drain()
+        } else {
             frame()
         }
     }
@@ -246,11 +260,18 @@ final class GodotMainActorExecutor: SerialExecutor, @unchecked Sendable {
         condition.unlock()
     }
 
+    /// Starts the frame, once per process frame. Several extensions sharing this runtime
+    /// each register main loop callbacks, which would otherwise count every frame more than
+    /// once.
     private func frame() {
-        condition.lock()
-        let hook = frameStartedHook
-        condition.unlock()
-        hook?()
+        let frameNumber = Engine.getProcessFrames()
+        if frameNumber != lastStartedFrame {
+            lastStartedFrame = frameNumber
+            condition.lock()
+            let hook = frameStartedHook
+            condition.unlock()
+            hook?()
+        }
         drain()
     }
 
@@ -277,7 +298,8 @@ final class GodotMainActorExecutor: SerialExecutor, @unchecked Sendable {
     /// worker thread, usually within microseconds.  Finishing the drain before it arrives
     /// would run the task a frame late, after nodes have processed, so the drain waits for
     /// the resumes it was told about (``GodotMainActorHooks/willResume()``), up to
-    /// ``arrivalTimeout``.
+    /// ``arrivalTimeout``.  The runtime resumes continuations on the global executor.  
+    /// Tasks that arrive later still run in the drain after `_process`, or in the next frame's.
     func drain() {
         condition.lock()
         guard !isDraining, pumpState != .shutDown else {
@@ -288,11 +310,21 @@ final class GodotMainActorExecutor: SerialExecutor, @unchecked Sendable {
         var deadline: Date? = nil
         while true {
             if jobs.isEmpty {
-                guard inFlight > 0 else { break }
+                if inFlight == 0 {
+                    arrivalsAreLate = false
+                    break
+                }
+                if arrivalsAreLate {
+                    break
+                }
                 let waitUntil = deadline ?? Date(timeIntervalSinceNow: Self.arrivalTimeout)
                 deadline = waitUntil
                 if !condition.wait(until: waitUntil) && jobs.isEmpty {
-                    GD.printErr("GodotMainActor: resumed tasks did not arrive within \(Int(Self.arrivalTimeout * 1000)) ms; they will run next frame")
+                    arrivalsAreLate = true
+                    if !reportedLateArrivals {
+                        reportedLateArrivals = true
+                        GD.printErr("GodotMainActor: resumed tasks did not arrive within \(Int(Self.arrivalTimeout * 1000)) ms, as the thread pool is busy; they run later in the frame or in the next one (reported once)")
+                    }
                     break
                 }
                 continue

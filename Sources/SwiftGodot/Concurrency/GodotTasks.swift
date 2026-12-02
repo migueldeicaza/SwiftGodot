@@ -2,17 +2,20 @@
 //  GodotTasks.swift
 //  SwiftGodot
 //
-//  SwiftGodot implemenation of a named Task for async/await.
+//  SwiftGodot implementation of a named Task for async/await.
 //
 
 @_spi(SwiftGodotRuntimePrivate) import SwiftGodotRuntime
 
 /// Named tasks on ``GodotMainActor`` that follow an owner node.
 ///
-/// A task first runs at the start of the next frame.  Its ``GodotFrames`` waits only advance on frames the owner has processing enabled.
+/// A task first runs when ``GodotMainActor`` next runs its jobs: after `_process` if started
+/// before then (Godot 4.5 and later), or else at the start of the next frame.  Its ``GodotFrames`` waits only advance on frames the owner has processing enabled.
 /// If the owner is freed, the task is immediately cancelled.
 /// Running a task under a name that is already running cancels the earlier one.  Cancelled tasks end at their current wait,
 /// which throws `CancellationError`that the callsite can react to to unwind cleanly.
+///
+/// Call ``run(_:file:line:_:)`` on Godot's main thread, as Godot calls a node's methods.
 ///
 /// ```swift
 /// @Godot
@@ -68,12 +71,33 @@ public final class GodotTasks: @unchecked Sendable {
     }
 
     /// Runs `body` as the task `name`, replacing any task already running under that name.
-    public func run(_ name: String, _ body: nonisolated(nonsending) @escaping (GodotFrames) async throws -> Void) {
+    ///
+    /// Must be called on Godot's main thread, and traps anywhere else: `body` takes the
+    /// caller's state, which is not `Sendable`, to the main thread.  It is not
+    /// `@GodotMainActor`, so that a node's `_ready`, `_process` or `@Callable` methods,
+    /// which Godot calls on its main thread but are not isolated, can call it directly.
+    ///
+    /// - Parameters:
+    ///   - name: The task's name, unique among this owner's tasks.
+    ///   - file: The caller's file, reported if called off the main thread.
+    ///   - line: The caller's line, reported if called off the main thread.
+    ///   - body: The task, given the owner's ``GodotFrames``.
+    public func run(
+        _ name: String,
+        file: StaticString = #fileID,
+        line: UInt = #line,
+        _ body: nonisolated(nonsending) @escaping (GodotFrames) async throws -> Void
+    ) {
+        GodotMainActor.assumeIsolated({ }, file: file, line: line)
         cancel(name)
         let token = FrameClock.shared.makeTaskToken()
         let frames = GodotFrames(owner: owner, taskToken: token)
         let owner = owner
-        let task = Task { @GodotMainActor [self] in
+        // Stored under the lock it is created in, so `finished` cannot run before the
+        // entry exists and leave it behind.
+        lock.lock()
+        defer { lock.unlock() }
+        tasks[name] = Entry(token: token, task: Task { @GodotMainActor [self] in
             do {
                 // Start on a frame the owner can process, as its _process would
                 if owner.state != .ready {
@@ -86,10 +110,7 @@ public final class GodotTasks: @unchecked Sendable {
                 GD.printErr("Task \"\(name)\" failed: \(error)")
             }
             self.finished(name, token: token)
-        }
-        lock.withLockVoid {
-            tasks[name] = Entry(token: token, task: task)
-        }
+        })
     }
 
     /// Whether a task named `name` is running.

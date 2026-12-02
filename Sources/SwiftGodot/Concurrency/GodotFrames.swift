@@ -200,22 +200,34 @@ public struct GodotFrames: Sendable {
         try Task.checkCancellation()
         let owner = owner
         let taskToken = taskToken
-        do {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                let waiter = FrameClock.Waiter(owner: owner, taskToken: taskToken, continuation: continuation)
-                if !FrameClock.shared.add(waiter) {
-                    // Shutting down: resumed as a frame resume would be, so the balance holds.
-                    GodotMainActorHooks.willResume()
-                    continuation.resume(throwing: CancellationError())
+        while true {
+            do {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                    let waiter = FrameClock.Waiter(owner: owner, taskToken: taskToken, continuation: continuation)
+                    if !FrameClock.shared.add(waiter) {
+                        // Maintain balance just like a frame resume would even though we're shutting down.
+                        GodotMainActorHooks.willResume()
+                        continuation.resume(throwing: CancellationError())
+                    }
                 }
+            } catch {
+                GodotMainActorHooks.arrived()
+                throw error
             }
-        } catch {
             GodotMainActorHooks.arrived()
-            throw error
+            // Cancelled before the task ran, but after this frame's tick
+            try Task.checkCancellation()
+            // Tasks resumed in one frame arrive in no particular order, and one that ran
+            // first may have paused or freed the owner since the tick resumed this one.
+            switch owner?.state ?? .ready {
+            case .ready:
+                return
+            case .paused:
+                continue
+            case .gone:
+                throw CancellationError()
+            }
         }
-        GodotMainActorHooks.arrived()
-        // Cancelled after this frame's tick resumed the wait, but before the task ran
-        try Task.checkCancellation()
     }
 
     /// Suspends for `count` frames the owner can process.

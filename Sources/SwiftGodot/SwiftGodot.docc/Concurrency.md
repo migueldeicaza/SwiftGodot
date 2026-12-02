@@ -15,11 +15,11 @@ main thread. That actor is ``GodotMainActor``.
 services that queue while it pumps AppKit events, so `@MainActor` code happens to run on
 the right thread. On Linux and Windows it does not: `MainActor` jobs run on a different
 thread, racing the engine. Code that works on a Mac becomes an intermittent crash
-elsewhere. Even on macOS this it's relying on an implementation detail that's a coincidence.
+elsewhere. Even on macOS this is relying on an implementation detail that works by coincidence.
 
 ``GodotMainActor`` behaves the same everywhere. Its jobs run on Godot's main thread at the
 start of each frame, from `SceneTree`'s `process_frame` signal, before any node's
-`_process`. Nothing needs to be set up.
+`_process`, and on Godot 4.5 and later once more after `_process`. Nothing needs to be set up.
 
 ```swift
 @Callable
@@ -73,7 +73,7 @@ class Door: Node3D {
 }
 ```
 
-- A task first runs on the next frame its owner can process.
+- A task first runs when ``GodotMainActor`` next runs its jobs, on when its owner is able to process.
 - Its ``GodotFrames`` waits, including `GodotFrames.wait(for:)`,
   only advance on frames the owner is in the tree and in a mode where it's processing.
 - It is cancelled the moment the owner is freed, whatever it is waiting on: another
@@ -90,12 +90,20 @@ When the engine shuts down every ``GodotTasks`` task and every frame wait is can
 and run down. No task is left suspended on, or resumed into, a dying engine.
 This uses the main loop callbacks available in Godot 4.5 and later.
 
+Jobs queued for ``GodotMainActor`` after that do not run. Other tasks still waiting
+on it, such as a plain `Task { @GodotMainActor in ... }` awaiting a signal, never
+continue. As with GDScript coroutines pending at exit, they are dropped with the engine.
+
 ### Timing
 
 - Jobs queued for ``GodotMainActor`` from any thread run at the start of the next frame.
+  On Godot 4.5 and later, after `_process` if they were queued during it.
 - A task waiting on a signal emitted from code already running on ``GodotMainActor`` resumes
-  in that same frame. One emitted elsewhere, for example from a `_process`, resumes at
-  the start of the next frame. GDScript, by contrast, resumes inside the `emit` call.
+  in that same drain. One emitted elsewhere, for example from a `_process` or a
+  `_physics_process`, resumes after that frame's `_process` on Godot 4.5 and later. On earlier 
+  version it happens atthe start of the next frame. GDScript, by contrast, resumes inside
+  the `emit` call.
+- Tasks resumed in the same drain run in no particular order.
 - Under a custom `MainLoop` without `process_frame`, jobs run from the main loop's frame
   callback, after `_process`.
 

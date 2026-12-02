@@ -5,8 +5,14 @@
 //  Notice, as it happens, that Godot freed an object.
 //
 
+import GDExtension
+
 /// Calls handlers when Godot frees the object they observe, from the instance binding's
 /// free callback: on the thread that freed it, while it is being destroyed.
+///
+/// Godot also frees an extension's instance bindings when it unloads the extension, while
+/// the objects live on.  Handlers run then too. The wrapper loses its handle, so the object
+/// is gone as far as Swift is concerned. Swift code must not outlive its library anyway.
 ///
 /// Used by `GodotTasks` to end a node's tasks the moment the node is freed, including tasks
 /// suspended on something other than a frame, such as another object's signal.
@@ -23,6 +29,7 @@ public enum ObjectFreeObservers {
         let token = lock.withLock { () -> UInt64 in
             nextToken += 1
             observers[handle, default: [:]][nextToken] = handler
+            swiftgodot_free_observer_count_add(1)
             return nextToken
         }
         return ObjectFreeObservation(handle: handle, token: token)
@@ -30,17 +37,26 @@ public enum ObjectFreeObservers {
 
     static func remove(handle: GodotNativeObjectPointer, token: UInt64) {
         lock.withLockVoid {
-            observers[handle]?.removeValue(forKey: token)
+            if observers[handle]?.removeValue(forKey: token) != nil {
+                swiftgodot_free_observer_count_add(-1)
+            }
             if observers[handle]?.isEmpty == true {
                 observers.removeValue(forKey: handle)
             }
         }
     }
 
-    /// Called from every instance binding free callback.
+    /// Called from every instance binding free callback.  Returns at once, without taking
+    /// the lock if nothing is observed.
     static func objectFreed(_ instance: UnsafeMutableRawPointer?) {
-        guard let instance else { return }
-        let handlers = lock.withLock { observers.removeValue(forKey: instance) }
+        guard let instance, swiftgodot_has_free_observers() != 0 else { return }
+        let handlers = lock.withLock { () -> [UInt64: () -> Void]? in
+            let handlers = observers.removeValue(forKey: instance)
+            if let handlers {
+                swiftgodot_free_observer_count_add(-handlers.count)
+            }
+            return handlers
+        }
         guard let handlers else { return }
         for handler in handlers.values {
             handler()

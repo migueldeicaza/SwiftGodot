@@ -323,8 +323,9 @@ static type information, so it yields `[Variant?]`.
 - **Resumption thread.** GDScript always resumes on the main thread. Swift resumes on the
   actor you awaited from, so a bare `Task { }` resumes on the cooperative pool, where
   touching the scene tree is not safe. Use `Task { @GodotMainActor in }`.
-- **Resumption time.** GDScript resumes inside the `emit` call. Swift resumes at the
-  start of the next frame, or in the same frame when the signal was emitted from code
-  already running on ``GodotMainActor``.
+- **Resumption time.** GDScript resumes inside the `emit` call. Swift resumes when
+  ``GodotMainActor`` next runs its jobs. If the code is already on ``GodotMainActor`` that's right after the emitting code.
+  Otherwise it happens after `_process`, which can be the next frame if it's emitted late. Prior to Godot 4.5, it will always be at the
+  start of the next frame.
 
 See <doc:Concurrency> for frame waits and tasks that follow a node.
