@@ -1208,8 +1208,8 @@ public enum ReturnedObjectOwnership {
 // with the semantics of the source that surfaced them to Swift:
 // - borrowed: Swift must acquire a native reference when creating the first wrapper.
 // - refWrapper: Godot returned an owned Ref<> wrapper that Swift must consume.
-// - godotApiReturn: Godot returned the object through a standard API return slot, so
-//   Swift should adopt that lifetime without adding or consuming another reference.
+// - godotApiReturn: Godot returned the object through a standard API return slot.
+//   A new wrapper adopts that reference. An existing wrapper releases it.
 func handleReturnedObject<T: Wrapped>(
     staticType: T.Type,
     object: Wrapped?,
@@ -1218,7 +1218,16 @@ func handleReturnedObject<T: Wrapped>(
 ) {
     switch ownership {
     case .godotApiReturn:
-        return
+        // A `Ref<T>` return slot holds one owned reference for each call.
+        // A new wrapper adopts that reference.
+        // An existing wrapper has its own reference, so release the extra one.
+        guard isExistingWrapper, staticType is RefCounted.Type else {
+            return
+        }
+        guard let refCounted = object as? RefCounted else {
+            return
+        }
+        refCounted.unreference()
 
     case .borrowed:
         if !isExistingWrapper, let refCounted = object as? RefCounted {
@@ -1251,6 +1260,37 @@ private let godotModuleName = runtimeModuleName.hasSuffix("Runtime")
     : runtimeModuleName
 
 let SwiftGodot_has_instance_binding = "\(runtimeModuleName)_has_instance_binding"
+
+private func isFrameworkWrapper<T: Object>(_ type: T.Type) -> Bool {
+    String(describing: type) == type.godotClassName.description
+}
+
+private func isNativeRefCounted(_ nativeHandle: GodotNativeObjectPointer) -> Bool {
+    var refCountedClass = RefCounted.godotClassName.content
+    guard let classTag = gi.classdb_get_class_tag(&refCountedClass) else {
+        return false
+    }
+    return gi.object_cast_to(nativeHandle, classTag) != nil
+}
+
+private func releaseUnadoptedReturn<T: Object>(
+    nativeHandle: GodotNativeObjectPointer,
+    className: String,
+    requestedType: T.Type,
+    ownership: ReturnedObjectOwnership
+) {
+    if ownership == .borrowed {
+        return
+    }
+    print("SwiftGodot: cannot wrap native class '\(className)' as \(requestedType)")
+    if requestedType is RefCounted.Type, isNativeRefCounted(nativeHandle) {
+        var shouldDestroy = false
+        gi.object_method_bind_ptrcall(RefCounted.method_unreference, nativeHandle, nil, &shouldDestroy)
+        if shouldDestroy {
+            gi.object_destroy(nativeHandle)
+        }
+    }
+}
 
 #if SWIFTGODOT_WITH_MULTI_PROCESS
 final class ReferenceArray<Element> {
@@ -1305,10 +1345,18 @@ func createSwiftObject<T: Object>(nativeHandle: GodotNativeObjectPointer) -> T? 
         return created as? T
     }
 
-    var requestedClass = T.godotClassName.content
-    if let classTag = gi.classdb_get_class_tag(&requestedClass),
-       gi.object_cast_to(nativeHandle, classTag) != nil {
-        return T(InitContext(handle: nativeHandle, origin: .godot))
+    if isFrameworkWrapper(T.self) {
+        let nativeClass = StringName(className)
+        if ClassDB.isParentClass(nativeClass, inherits: T.godotClassName) {
+            return T(InitContext(handle: nativeHandle, origin: .godot))
+        }
+        if !ClassDB.classExists(class: nativeClass) {
+            var requestedClass = T.godotClassName.content
+            if let classTag = gi.classdb_get_class_tag(&requestedClass),
+               gi.object_cast_to(nativeHandle, classTag) != nil {
+                return T(InitContext(handle: nativeHandle, origin: .godot))
+            }
+        }
     }
 
     print("Object of class \(className) could not be created")
@@ -1331,40 +1379,62 @@ public func getOrInitSwiftObject<T: Object>(nativeHandle: GodotNativeObjectPoint
         gi.object_method_bind_ptrcall (Object.method_get_class, nativeHandle, nil, &_result.content)
         className = _result.description
     }
-    if let userType = userTypes[className] {
-        let created = userType.init(InitContext(handle: nativeHandle, origin: .godot))
-        handleReturnedObject(staticType: T.self, object: created, ownership: ownership, isExistingWrapper: false)
-        if let result = created as? T {
+    // Find the most derived Swift wrapper for `className`.
+    // This checks registered user types, generated classes, and ClassDB parents.
+    if let ctor = typeOfClassOrNearestKnownParent(named: className) {
+        if let typedCtor = ctor as? T.Type {
+            let result = typedCtor.init(InitContext(handle: nativeHandle, origin: .godot))
+            handleReturnedObject(staticType: T.self, object: result, ownership: ownership, isExistingWrapper: false)
             return result
-        } else {
-            print ("Found a custom type for \(className) but the constructor failed to return an instance of it as a \(T.self)")
         }
-    }
-    // The most derived class with a Swift wrapper. When the bindings don't
-    // cover the object's own class (a trimmed build, or a class from another
-    // extension), walk up ClassDB's parents to the nearest one they do, so
-    // the wrapper's type doesn't depend on which static type asked first:
-    // a DirectionalLight3D requested as an Object and later as a Node would
-    // otherwise be a plain Object forever, and the Node request would fail.
-    if let ctor = typeOfClassOrNearestKnownParent(named: className) as? T.Type {
-        let result = ctor.init(InitContext(handle: nativeHandle, origin: .godot))
-        handleReturnedObject(staticType: T.self, object: result, ownership: ownership, isExistingWrapper: false)
-        return result
+
+        // Allow a hand-written framework wrapper that derives from `ctor`.
+        // Verify with ClassDB so an unrelated or parent native object returns nil.
+        let nativeClass = StringName(className)
+        if isFrameworkWrapper(T.self),
+           T.godotClassName != ctor.godotClassName,
+           ClassDB.isParentClass(T.godotClassName, inherits: ctor.godotClassName),
+           ClassDB.isParentClass(nativeClass, inherits: T.godotClassName) {
+            let result = T(InitContext(handle: nativeHandle, origin: .godot))
+            handleReturnedObject(staticType: T.self, object: result, ownership: ownership, isExistingWrapper: false)
+            return result
+        }
+
+        releaseUnadoptedReturn(
+            nativeHandle: nativeHandle,
+            className: className,
+            requestedType: T.self,
+            ownership: ownership
+        )
+        return nil
     }
 
-    // If we reached here, we could not fetch the most derived type
-    // from either the user or the godot constructors, so we just
-    // wrap what we know we can do: the type we have.
-    //
-    // So if we had say a "MyCamera3D" but we could not find it as a Godot
-    // type or a user type, and we are being called as a Node3D, we will
-    // return a Node3D (even if Camera3D would be a better match).
-    //
-    // This comment here for future generations that end up in this line
-    // the real error is likely a registration issue.
-    let result = T(InitContext(handle: nativeHandle, origin: .godot))
-    handleReturnedObject(staticType: T.self, object: result, ownership: ownership, isExistingWrapper: false)
-    return result
+    // Fallback when ClassDB has no known Swift ancestor for `className`.
+    // Wrap as `T` only when `T` is a framework class matching the native object.
+    if isFrameworkWrapper(T.self) {
+        let nativeClass = StringName(className)
+        var matches = ClassDB.isParentClass(nativeClass, inherits: T.godotClassName)
+        if !matches, !ClassDB.classExists(class: nativeClass) {
+            var requestedClass = T.godotClassName.content
+            if let classTag = gi.classdb_get_class_tag(&requestedClass),
+               gi.object_cast_to(nativeHandle, classTag) != nil {
+                matches = true
+            }
+        }
+        if matches {
+            let result = T(InitContext(handle: nativeHandle, origin: .godot))
+            handleReturnedObject(staticType: T.self, object: result, ownership: ownership, isExistingWrapper: false)
+            return result
+        }
+    }
+
+    releaseUnadoptedReturn(
+        nativeHandle: nativeHandle,
+        className: className,
+        requestedType: T.self,
+        ownership: ownership
+    )
+    return nil
 }
 #endif
 
