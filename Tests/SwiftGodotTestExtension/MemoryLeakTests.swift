@@ -436,6 +436,50 @@ final class MemoryLeakTests {
         }
     }
 
+    /// Repeatedly reading a `Ref<T>`-returning Godot API while the wrapper is alive must
+    /// release the extra return-slot reference and leak neither objects nor memory.
+    func test_repeated_refcounted_api_return_leak() {
+        let sprite = Sprite2D()
+        defer {
+            sprite.queueFree()
+        }
+        let texture = ImageTexture()
+        sprite.texture = texture
+        let expectedTextureRc = texture.getReferenceCount()
+
+        let preloader = ResourcePreloader()
+        defer {
+            preloader.queueFree()
+        }
+        let material = ShaderMaterial()
+        preloader.addResource(name: "mat", resource: material)
+        let expectedMaterialRc = material.getReferenceCount()
+
+        let keyEvent = InputEventKey()
+
+        func oneIteration() {
+            let t = sprite.texture
+            assertTrue(t === texture)
+            let m = preloader.getResource(name: "mat")
+            assertTrue(m === material)
+            _ = keyEvent.xformedBy(xform: .identity)
+        }
+
+        for _ in 0 ..< 10 {
+            oneIteration()
+        }
+        releasePendingObjects()
+
+        checkLeaks {
+            for _ in 0 ..< 1_000 {
+                oneIteration()
+            }
+        }
+
+        assertEqual(texture.getReferenceCount(), expectedTextureRc)
+        assertEqual(material.getReferenceCount(), expectedMaterialRc)
+    }
+
     /// Async counterpart of ``checkLeaks(useUnoReverseCard:_:)``.
     ///
     /// Reports the object-count delta separately from the byte delta: awaiting a signal
