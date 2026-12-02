@@ -59,7 +59,20 @@ final class ReferenceChecker {
 }
 
 @Godot
-class DuplicateClassTestNode: Node { }
+class DuplicateClassTestNode: Node {
+    @Callable
+    func duplicateRegistrationProbe() -> Int {
+        return 1
+    }
+}
+
+@Godot
+class DuplicateClassProbeNode: Node {
+    @Callable
+    func probe() -> Int {
+        return 2
+    }
+}
 
 @SwiftGodotTestSuite
 final class DuplicateClassRegistrationTests {
@@ -76,8 +89,14 @@ final class DuplicateClassRegistrationTests {
             self?.duplicateClassNames.append(name)
         }
 
-        register(type: DuplicateClassTestNode.self)
+        register(
+            type: StringName("DuplicateClassTestNode"),
+            parent: StringName("Node"),
+            type: DuplicateClassProbeNode.self
+        )
 
         assertEqual(duplicateClassNames, ["DuplicateClassTestNode"])
+        assertTrue(ClassDB.classExists(class: "DuplicateClassTestNode"))
+        assertTrue(registeredUserType(named: "DuplicateClassTestNode") === DuplicateClassTestNode.self)
     }
 }

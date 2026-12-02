@@ -726,11 +726,12 @@ var userTypes: [String: Object.Type] = [:]
 
 @_spi(SwiftGodotRuntimePrivate) public
 var duplicateClassNameDetected: (_ name: StringName, _ type: Object.Type) -> Void = { name, type in
-    GD.print(
-        "Godot already has a class named \(name); registering \(type) using that name may cause unexpected behavior."
+    GD.printErr(
+        "Godot already has a class named \(name); skipping registration of \(type). Rename the class or remove the other extension."
     )
 }
 
+@_spi(SwiftGodotRuntimePrivate) public
 func register<T: Object>(type name: StringName, parent: StringName, type: T.Type) {
     var nameContent = name.content
 
@@ -739,6 +740,9 @@ func register<T: Object>(type name: StringName, parent: StringName, type: T.Type
     let existingClassTag = gi.classdb_get_class_tag(&nameContent)
     if existingClassTag != nil {
         duplicateClassNameDetected(name, type)
+        // Godot rejects the class, so initializing its @Callable methods and properties would
+        // send registrations for a class this extension does not own. Do not record it as ours.
+        return
     }
 
     func getVirtual(_ userData: UnsafeMutableRawPointer?, _ name: GDExtensionConstStringNamePtr?) ->  GDExtensionClassCallVirtual? {
