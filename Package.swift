@@ -18,8 +18,8 @@ let withEditorDocumentationTrait = "with_editor_documentation"
 //   target and runs .build-tools/Generator instead, produced by `make prep`.
 //   Avoids Xcode relinking the generator (and regenerating the API) on every
 //   build of the host project.
-// - usePrecompiledSwiftSyntax: take swift-syntax from swift-precompiled instead
-//   of building it from source.
+// - SwiftSyntax comes from the upstream swiftlang package. Xcode supplies the
+//   prebuilt macro dependencies when it can use them.
 // - emitStableInterfaces: emit library-evolution module interfaces in release
 //   builds, needed for the binary XCFramework distribution.
 // - suppressGeneratedWarnings: pass -suppress-warnings to the SwiftGodot target,
@@ -29,7 +29,6 @@ let withEditorDocumentationTrait = "with_editor_documentation"
 //   stored caches on macOS only, for hosts that reinitialize on iOS alone.
 let useVendoredModuleNames = false
 let usePreparedGenerator = false
-let usePrecompiledSwiftSyntax = false
 let emitStableInterfaces = true
 let suppressGeneratedWarnings = true
 let staticCachesOnMacOS = false
@@ -45,9 +44,7 @@ let extensionApiProductName = useVendoredModuleNames ? "XogotExtensionApi" : "Ex
 
 var dependencies: [Package.Dependency] = [
     .package(url: "https://github.com/apple/swift-argument-parser", from: "1.3.0"),
-    usePrecompiledSwiftSyntax
-        ? .package(url: "https://github.com/swift-precompiled/swift-syntax.git", exact: "603.0.2")
-        : .package(url: "https://github.com/swiftlang/swift-syntax", from: "603.0.2"),
+    .package(url: "https://github.com/swiftlang/swift-syntax", from: "603.0.2"),
 ]
 
 if Context.environment["GENERATE_DOCS"] == "1" {
