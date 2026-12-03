@@ -217,6 +217,7 @@ func extension_initialize(userData: UnsafeMutableRawPointer?, l: GDExtensionInit
     if let userData {
         extensionInterface.setLibrary(userData)
     }
+    setCanDeferRelease(true)
     if level == .scene {
         extensionInterface.classDBReady = true
         for initializer in extensionInterface.pendingInitializers {
@@ -241,11 +242,7 @@ func extension_deinitialize(userData: UnsafeMutableRawPointer?, l: GDExtensionIn
 
     // We differentiate a shutdown from an extension reload by the main loop having been freed; if it has,
     // the engine is shutting down. If it hasn't, then this is a reload and the MessageQueue will survive, remaining safe to use.
-    if level == .servers, Engine.getMainLoop() == nil {
-        // Godot is shutting down, and will delete its MessageQueue next. Anything already queued is still
-        // flushed first, but nothing new may be queued after this point without risking a crash.
-        canDeferRelease = false
-    }
+    let isShuttingDownAtServers = level == .servers && Engine.getMainLoop() == nil
     if level == .editor {
         EditorInterop.stopLoadingClassDocumentation()
     }
@@ -254,23 +251,34 @@ func extension_deinitialize(userData: UnsafeMutableRawPointer?, l: GDExtensionIn
         // GodotMainActor's pump connected to the tree.  A job queued later installs it again.
         GodotMainActorExecutor.shared.uninstallPump()
     }
-    guard let userData else { return }
-    let key = OpaquePointer(userData)
-    guard let callback = extensionDeInitCallbacks[key] else { return }
-    // Same as on the way in: `unregister` hands this token straight back to Godot, which
-    // dereferences it as the `GDExtension` that owns the class.
-    extensionInterface.setLibrary(userData)
-    callback(level)
-    if level == .core {
-        // Last one, remove
-        extensionDeInitCallbacks.removeValue(forKey: key)
+    if let userData {
+        let key = OpaquePointer(userData)
+        if let callback = extensionDeInitCallbacks[key] {
+            // Same as on the way in: `unregister` hands this token straight back to Godot, which
+            // dereferences it as the `GDExtension` that owns the class.
+            extensionInterface.setLibrary(userData)
+            callback(level)
+            if level == .core {
+                // Last one, remove
+                extensionDeInitCallbacks.removeValue(forKey: key)
 
-        // This extension's `GDExtension` object is freed as soon as we return, so the token must
-        // not outlive it. Any other extension still loaded in this runtime is a valid one to fall
-        // back to; when none is, nothing is left that could legally use it anyway.
-        if let survivor = extensionDeInitCallbacks.keys.first {
-            extensionInterface.setLibrary(UnsafeMutableRawPointer(survivor))
+                // This extension's `GDExtension` object is freed as soon as we return, so the token must
+                // not outlive it. Any other extension still loaded in this runtime is a valid one to fall
+                // back to; when none is, nothing is left that could legally use it anyway.
+                if let survivor = extensionDeInitCallbacks.keys.first {
+                    extensionInterface.setLibrary(UnsafeMutableRawPointer(survivor))
+                }
+            }
         }
+    }
+    if isShuttingDownAtServers {
+        // Godot is shutting down and will tear down script languages and servers in
+        // `uninitialize_modules(SERVERS)` next, before running the final MessageQueue flush.
+        // Drain all queued RefCounted releases now while servers and script languages (such as
+        // `GDScriptLanguage::singleton`) are still alive, then stop accepting new deferred
+        // releases so the final flush cannot destroy objects against torn-down servers.
+        releasePendingObjects()
+        setCanDeferRelease(false)
     }
 }
 
