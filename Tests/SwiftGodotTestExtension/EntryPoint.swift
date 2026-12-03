@@ -18,5 +18,8 @@ import SwiftGodot
     ServersLevelClass.self,
     ThirdSceneLevelClass.self,
     DemoProbe.self,
-    ReloadProbeResource.self
+    ReloadProbeResource.self,
+    // Loaded from a .tres by WrappedTests, so Godot must be able to instantiate it at runtime.
+    // Suite registeredTypes are registered after initialization, under the editor API.
+    StatefulResource.self
 ])

@@ -294,6 +294,25 @@ open class Wrapped: Equatable, Identifiable, Hashable {
                     extensionInterface.objectDeinited(object: self)
                     return
                 }
+                // Release now when it is safe, rather than at the end of the frame. Until the release,
+                // Godot can still hand the object out (from `ResourceCache`, for one), and with this
+                // wrapper gone the next lookup would build a new one.  For a user type that is a new
+                // instance, without this one's state.
+                if canReleaseInDeinit {
+                    // Wrappers that die while Godot destroys this object are inside Godot's
+                    // destruction, so they defer their own releases.
+                    let countsDepth = enterGodotLifetimeCall()
+                    var result = false
+                    gi.object_method_bind_ptrcall(RefCounted.method_unreference, handle, nil, &result)
+                    if result {
+                        gi.object_destroy(handle)
+                    }
+                    leaveGodotLifetimeCall(countsDepth)
+                    propertyListStorageCache = nil
+                    propertyListPropInfoCache = nil
+                    extensionInterface.objectDeinited(object: self)
+                    return
+                }
                 var queue = false
                 #if SWIFTGODOT_WITH_MULTI_PROCESS
                 var deferred: Callable?
@@ -1014,6 +1033,90 @@ var freeLock = NIOLock()
 
 /// Whether a RefCounted wrapper's deinit can safely queue the release of its native reference with `callDeferred`
 var canDeferRelease = true
+
+/// Track how many of Godot's calls into this runtime represent reference counting or object
+/// destruction in progress on Godot's main thread. The instance binding reference and free
+/// callbacks, `freeFunc`, and a deinit's release.
+///
+/// A wrapper can lose its last Swift reference during the above events. A reference callback weakifies it
+/// (and its last strong binding ends with the callback), or a dying object releases what it
+/// held.  Its deinit then runs inside Godot's `unreference` or destructor. Releasing its
+/// reference would not be safe at that point, so we know to use deferral instead.
+nonisolated(unsafe) private var mainThreadLifetimeCallDepth = 0
+
+/// Notes that one of those calls started.  Pass the result to
+/// ``leaveGodotLifetimeCall(_:)`` when it ends.
+func enterGodotLifetimeCall() -> Bool {
+    guard GodotMainActorExecutor.shared.isOnGodotMainThread else { return false }
+    mainThreadLifetimeCallDepth += 1
+    return true
+}
+
+/// Notes that one of those calls ended.
+func leaveGodotLifetimeCall(_ counted: Bool) {
+    if counted {
+        mainThreadLifetimeCallDepth -= 1
+    }
+}
+
+/// These are user type wrappers where only SwiftGodot holds references to their objects.
+/// We use these to "weakify" them on the main thead.
+nonisolated(unsafe) private var pendingWeakify: [WrappedReference] = []
+nonisolated(unsafe) private var weakifyCallable: Callable?
+
+/// Weakifies a user type wrapper on Godot's main thread, when it's safe (not during a reference callback etc)
+///
+/// A user type keeps its state in its Swift instance, which weakifying can free.  Done in the
+/// callback that happens inside Godot's `unreference`, or inside the destruction of an object
+/// that held this one, where the instance's release has to be deferred.  Until the deferred
+/// release, Godot can still hand the object out (a sub-resource stays in `ResourceCache`, and a
+/// load in the meantime reuses it). With the instance gone it would come back as a new
+/// instance, without its state.  Keeping the wrapper strong until this runs closes that hole.
+/// If the object is still only referenced by SwiftGodot at that point, the instance can go, and its
+/// deinit releases the object at once since it will be outside of Godot's callbacks.
+func weakifyLater(_ reference: WrappedReference) {
+    guard canDeferRelease else {
+        reference.weakify()
+        return
+    }
+    let queue = freeLock.withLock {
+        if weakifyCallable == nil {
+            weakifyCallable = Callable({ (args: borrowing Arguments) in
+                weakifyPending()
+                return nil
+            })
+        }
+        pendingWeakify.append(reference)
+        return pendingWeakify.count == 1
+    }
+    if queue {
+        weakifyCallable?.callDeferred()
+    }
+}
+
+/// Weakifies the wrappers `weakifyLater` queued whose objects are still only referenced by
+/// SwiftGodot.
+func weakifyPending() {
+    let references = freeLock.withLock {
+        defer { pendingWeakify.removeAll() }
+        return pendingWeakify
+    }
+    for reference in references {
+        guard let refCounted = reference.value as? RefCounted, refCounted.handle != nil,
+              refCounted.getReferenceCount() == 1 else {
+            continue
+        }
+        reference.weakify()
+    }
+}
+
+/// Whether a RefCounted wrapper's deinit can release its native reference at once.
+/// The means it's on Godot's main thread and not inside Godot's reference counting or destruction (see
+/// ``enterGodotLifetimeCall()``).
+/// Otherwise the release is deferred to the main thread.
+var canReleaseInDeinit: Bool {
+    GodotMainActorExecutor.shared.isOnGodotMainThread && mainThreadLifetimeCallDepth == 0
+}
 #if SWIFTGODOT_WITH_MULTI_PROCESS
 var pendingReleaseHandles: [UInt8: [GodotNativeObjectPointer]] = [:]
 var pendingReleaseCallables: [UInt8: Callable] = [:]
@@ -1074,6 +1177,8 @@ private func removePendingReleaseHandle(_ handle: GodotNativeObjectPointer) {
 /// this is called automatically by Godot's main loop iteration, but it is expose for the sake
 /// of the test suite that wants to release objects without waiting for Godot to run the queue
 public func releasePendingObjects() {
+    // Wrappers weakified here can die and release their objects at once, or queue them below.
+    weakifyPending()
     var copy: [GodotNativeObjectPointer] = []
 
     freeLock.withLock {
@@ -1225,16 +1330,6 @@ func handleReturnedObject<T: Wrapped>(
             return
         }
         guard let refCounted = object as? RefCounted else {
-            return
-        }
-        // STOPGAP: a user subclass keeps its state in the Swift object.
-        // If this release leaves only the Swift reference, the wrapper becomes weak
-        // and can die while the native object stays alive until the queued release
-        // runs (`pendingReleaseHandles`). `ResourceCache` can then return that native
-        // object again, and it gets a new wrapper with empty state.
-        // Keep the extra reference in that case, so the wrapper stays strong.
-        // This leaks one reference for each such object, not one for each call.
-        if !isFrameworkWrapper(type(of: refCounted)), refCounted.getReferenceCount() <= 2 {
             return
         }
         refCounted.unreference()
@@ -1552,6 +1647,8 @@ func recreateFunc(_ userData: UnsafeMutableRawPointer?, godotObjectHandle: Unsaf
 // This is invoked to release any Subtyped objects we created
 //
 func freeFunc (_ userData: UnsafeMutableRawPointer?, _ objectHandle: UnsafeMutableRawPointer?) {
+    let countsDepth = enterGodotLifetimeCall()
+    defer { leaveGodotLifetimeCall(countsDepth) }
 //    #if true
 //    // Just needed for debugging
 //    let typeAny = Unmanaged<AnyObject>.fromOpaque(userData!).takeUnretainedValue()
@@ -1742,6 +1839,8 @@ func getRevertFunc(ptr: UnsafeMutableRawPointer?, namePtr: UnsafeRawPointer?, re
 // This is invoked to take a reference on the object and ensure our Swift-land object
 // does not go away while the object is in use.
 func bindingReference(_ token: UnsafeMutableRawPointer?, _ binding: UnsafeMutableRawPointer?, _ reference: UInt8) -> UInt8 {
+    let countsDepth = enterGodotLifetimeCall()
+    defer { leaveGodotLifetimeCall(countsDepth) }
     guard let binding else { return 0 }
     let ref = Unmanaged<WrappedReference>.fromOpaque(binding).takeUnretainedValue()
     weak var refCounted = ref.value as? RefCounted
@@ -1808,6 +1907,8 @@ func bindingCreate (_ token: UnsafeMutableRawPointer?, _ instance: UnsafeMutable
 }
 
 func bindingFree (_ token: UnsafeMutableRawPointer?, _ instance: UnsafeMutableRawPointer?, _ binding: UnsafeMutableRawPointer?) {
+    let countsDepth = enterGodotLifetimeCall()
+    defer { leaveGodotLifetimeCall(countsDepth) }
     ObjectFreeObservers.objectFreed(instance)
     guard let binding else { return }
     let reference = Unmanaged<WrappedReference>.fromOpaque(binding).takeUnretainedValue()
@@ -1843,6 +1944,8 @@ func userTypeBindingCreate (_ token: UnsafeMutableRawPointer?, _ instance: Unsaf
 }
 
 func userTypeBindingFree (_ token: UnsafeMutableRawPointer?, _ instance: UnsafeMutableRawPointer?, _ binding: UnsafeMutableRawPointer?) {
+    let countsDepth = enterGodotLifetimeCall()
+    defer { leaveGodotLifetimeCall(countsDepth) }
     ObjectFreeObservers.objectFreed(instance)
     if let binding {
         let reference = Unmanaged<WrappedReference>.fromOpaque(binding).takeUnretainedValue()
@@ -1871,6 +1974,8 @@ func userTypeBindingFree (_ token: UnsafeMutableRawPointer?, _ instance: UnsafeM
 // This is invoked to take a reference on the object and ensure our Swift-land object
 // does not go away while the object is in use.
 func userTypeBindingReference(_ token: UnsafeMutableRawPointer?, _ binding: UnsafeMutableRawPointer?, _ reference: UInt8) -> UInt8 {
+    let countsDepth = enterGodotLifetimeCall()
+    defer { leaveGodotLifetimeCall(countsDepth) }
     guard let binding else { return 0 }
     let ref = Unmanaged<WrappedReference>.fromOpaque(binding).takeUnretainedValue()
     weak var refCounted = ref.value as? RefCounted
@@ -1888,10 +1993,11 @@ func userTypeBindingReference(_ token: UnsafeMutableRawPointer?, _ binding: Unsa
             }
         }
     } else {
-        // Only SwiftGodot holds a reference, so we make the Wrapped's deinit available.
+        // Only SwiftGodot holds a reference, so we make the Wrapped's deinit available, though not
+        // here: see `weakifyLater`.
         if rc == 1 {
             if let refCounted, refCounted.handle != nil {
-                ref.weakify()
+                weakifyLater(ref)
             }
         }
     }
@@ -1901,6 +2007,8 @@ func userTypeBindingReference(_ token: UnsafeMutableRawPointer?, _ binding: Unsa
 }
 
 func frameworkTypeBindingReference(_ token: UnsafeMutableRawPointer?, _ binding: UnsafeMutableRawPointer?, _ reference: UInt8) -> UInt8 {
+    let countsDepth = enterGodotLifetimeCall()
+    defer { leaveGodotLifetimeCall(countsDepth) }
     guard let binding else { return 0 }
 
     let ref = Unmanaged<WrappedReference>.fromOpaque(binding).takeUnretainedValue()
@@ -1940,6 +2048,8 @@ func frameworkTypeBindingCreate (_ token: UnsafeMutableRawPointer?, _ instance: 
 }
 
 func frameworkTypeBindingFree (_ token: UnsafeMutableRawPointer?, _ instance: UnsafeMutableRawPointer?, _ binding: UnsafeMutableRawPointer?) {
+    let countsDepth = enterGodotLifetimeCall()
+    defer { leaveGodotLifetimeCall(countsDepth) }
     ObjectFreeObservers.objectFreed(instance)
     if let binding {
         let reference = Unmanaged<WrappedReference>.fromOpaque(binding).takeUnretainedValue()

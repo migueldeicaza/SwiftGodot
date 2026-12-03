@@ -141,10 +141,62 @@ final class WrappedTests {
             "Unadopted .godotApiReturn must release its extra native reference"
         )
     }
+
+    /// A user `RefCounted` that Godot instantiated keeps its Swift instance and its state,
+    /// while Godot can still hand the object out.  Dropping the last Swift reference must not leave the native
+    /// object reachable (here through `ResourceCache`) behind a fresh, default-initialized instance.
+    public func testGodotCreatedUserResourceKeepsItsState() {
+        let path = "user://swiftgodot_stateful_resource.tres"
+        do {
+            let saved = StatefulResource()
+            saved.payload = 42
+            assertEqual(ResourceSaver.save(resource: saved, path: path), .ok)
+        }
+        do {
+            let first = ResourceLoader.load(path: path) as? StatefulResource
+            assertEqual(first?.payload, 42, "The first load must have the saved state")
+        }
+        // The only Swift reference to the loaded resource is gone; load it again within the same frame.
+        let second = ResourceLoader.load(path: path) as? StatefulResource
+        assertEqual(second?.payload, 42, "A reload must not see a default-initialized instance")
+        _ = DirAccess.removeAbsolute(path: ProjectSettings.globalizePath(path))
+    }
+
+    /// The sub-resources of a freed user resource keep their Swift instances while Godot can still hand them out.
+    /// They lose their last reference inside the parent's destruction, and stay in `ResourceCache` until they are
+    /// released, so a reload in the meantime reuses them.
+    public func testSubResourceOfAFreedUserResourceKeepsItsState() {
+        let path = "user://swiftgodot_stateful_parent.tres"
+        do {
+            let parent = StatefulResource()
+            parent.payload = 1
+            let child = StatefulResource()
+            child.payload = 7
+            parent.children.append(child)
+            assertEqual(ResourceSaver.save(resource: parent, path: path), .ok)
+        }
+        do {
+            let first = ResourceLoader.load(path: path, cacheMode: .replace) as? StatefulResource
+            assertEqual(first?.children.first??.payload, 7, "The first load must have the saved state")
+        }
+        // The parent is gone; load it again within the same frame.
+        let second = ResourceLoader.load(path: path) as? StatefulResource
+        assertEqual(second?.payload, 1, "A reload must not see a default-initialized instance")
+        assertEqual(second?.children.first??.payload, 7, "A reused sub-resource must not be a default-initialized instance")
+        _ = DirAccess.removeAbsolute(path: ProjectSettings.globalizePath(path))
+    }
 }
 
 @Godot
 class SubtypedNode: Node { }
+
+/// A user type whose state lives in its Swift instance.  Registered by the entry point.
+@Godot
+class StatefulResource: Resource {
+    @Export var payload: Int = 0
+    /// Held by the native array, as Godot holds sub-resources, not by Swift.
+    @Export var children: TypedArray<StatefulResource?> = TypedArray<StatefulResource?>()
+}
 
 final class ReferenceChecker {
     weak var reference: AnyObject?

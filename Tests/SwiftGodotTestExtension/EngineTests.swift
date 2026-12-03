@@ -3,6 +3,7 @@
 //  SwiftGodotTestExtension
 //
 
+import Foundation
 import SwiftGodot
 @_spi(SwiftGodotRuntimePrivate) import SwiftGodotRuntime
 
@@ -36,15 +37,20 @@ final class EngineTests {
         }
     }
 
-    /// A RefCounted wrapper that dies releases its native reference on a deferred call, so Godot keeps the object
-    /// alive a little longer. Wrapping it again in that window used to replace the binding Godot had recorded, freeing
-    /// it while Godot still passed it to the reference callbacks. The new wrapper must reuse the recorded binding.
+    /// A RefCounted wrapper that dies off Godot's main thread releases its native reference on a deferred call, so
+    /// Godot keeps the object alive a little longer. Wrapping it again in that window used to replace the binding Godot
+    /// had recorded, freeing it while Godot still passed it to the reference callbacks. The new wrapper must reuse the
+    /// recorded binding.
     public func testRewrappingAnObjectWhoseWrapperDiedKeepsItsBinding() {
-        var instanceId: UInt = 0
-        do {
-            let first = RefCounted()
-            instanceId = first.getInstanceId()
-        }
+        let holder = WrapperHolder(RefCounted())
+        let instanceId = holder.object?.getInstanceId() ?? 0
+        // On the main thread the release happens in the deinit, leaving no window.
+        let released = DispatchSemaphore(value: 0)
+        Thread {
+            holder.object = nil
+            released.signal()
+        }.start()
+        released.wait()
 
         guard let again = GD.instanceFromId(instanceId: Int64(bitPattern: UInt64(instanceId))) as? RefCounted,
               let handle = again.handle else {
@@ -70,5 +76,14 @@ final class EngineTests {
         }
 
         assertNotNil(sceneTree.root, "SceneTree should expose the root window")
+    }
+}
+
+/// Hands a wrapper to another thread, to drop its last reference there.
+private final class WrapperHolder: @unchecked Sendable {
+    var object: RefCounted?
+
+    init(_ object: RefCounted) {
+        self.object = object
     }
 }
