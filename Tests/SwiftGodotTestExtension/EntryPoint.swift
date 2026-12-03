@@ -17,5 +17,6 @@ import SwiftGodot
     CoreLevelClass.self,
     ServersLevelClass.self,
     ThirdSceneLevelClass.self,
-    DemoProbe.self
+    DemoProbe.self,
+    ReloadProbeResource.self
 ])

@@ -1227,6 +1227,16 @@ func handleReturnedObject<T: Wrapped>(
         guard let refCounted = object as? RefCounted else {
             return
         }
+        // STOPGAP: a user subclass keeps its state in the Swift object.
+        // If this release leaves only the Swift reference, the wrapper becomes weak
+        // and can die while the native object stays alive until the queued release
+        // runs (`pendingReleaseHandles`). `ResourceCache` can then return that native
+        // object again, and it gets a new wrapper with empty state.
+        // Keep the extra reference in that case, so the wrapper stays strong.
+        // This leaks one reference for each such object, not one for each call.
+        if !isFrameworkWrapper(type(of: refCounted)), refCounted.getReferenceCount() <= 2 {
+            return
+        }
         refCounted.unreference()
 
     case .borrowed:
