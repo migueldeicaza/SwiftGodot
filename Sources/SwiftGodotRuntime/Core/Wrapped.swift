@@ -292,20 +292,18 @@ open class Wrapped: Equatable, Identifiable, Hashable {
                     extensionInterface.objectDeinited(object: self)
                     return
                 }
-                // Late in shutdown Godot has deleted its MessageQueue. `callDeferred` after that point
-                // crashes. Releasing it right here also isn't safe because this deinit can run inside
-                // Godot's `unreference`. We have to leave the reference to Godot's exit-time cleanup.
-                guard canDeferRelease else {
-                    extensionInterface.objectDeinited(object: self)
-                    return
-                }
                 var queue = false
+                var deferredReleaseAllowed = true
                 #if SWIFTGODOT_WITH_MULTI_PROCESS
                 var deferred: Callable?
                 let id = extensionInterface.getCurrenDomain()
                 #endif
                 freeLock.withLockVoid {
                     #if SWIFTGODOT_WITH_MULTI_PROCESS
+                    if deferredReleaseDisabledDomains.contains(id) {
+                        deferredReleaseAllowed = false
+                        return
+                    }
                     if pendingReleaseCallables[id] == nil {
                         pendingReleaseCallables[id] = Callable ({ (args: borrowing Arguments) in
                             releasePendingObjects()
@@ -318,6 +316,10 @@ open class Wrapped: Equatable, Identifiable, Hashable {
                         deferred = pendingReleaseCallables[id]
                     }
                     #else
+                    if !canDeferRelease {
+                        deferredReleaseAllowed = false
+                        return
+                    }
                     if Wrapped.deferred == nil {
                         Wrapped.deferred = Callable ({ (args: borrowing Arguments) in
                             releasePendingObjects()
@@ -329,6 +331,13 @@ open class Wrapped: Equatable, Identifiable, Hashable {
                         queue = true
                     }
                     #endif
+                }
+                // Late in shutdown Godot has deleted its MessageQueue. `callDeferred` after that point
+                // crashes. Releasing it right here also isn't safe because this deinit can run inside
+                // Godot's `unreference`. We have to leave the reference to Godot's exit-time cleanup.
+                guard deferredReleaseAllowed else {
+                    extensionInterface.objectDeinited(object: self)
+                    return
                 }
                 if queue {
                     #if SWIFTGODOT_WITH_MULTI_PROCESS
@@ -1035,14 +1044,33 @@ var tableLock = NIOLock()
 // Lock for the pending free list
 var freeLock = NIOLock()
 
-/// Whether a RefCounted wrapper's deinit can safely queue the release of its native reference with `callDeferred`
-var canDeferRelease = true
 #if SWIFTGODOT_WITH_MULTI_PROCESS
+/// Domains whose Godot instance is shutting down and can no longer safely accept `callDeferred` releases.
+var deferredReleaseDisabledDomains: Set<UInt8> = []
 var pendingReleaseHandles: [UInt8: [GodotNativeObjectPointer]] = [:]
 var pendingReleaseCallables: [UInt8: Callable] = [:]
 #else
+/// Whether a RefCounted wrapper's deinit can safely queue the release of its native reference with `callDeferred`
+var canDeferRelease = true
 var pendingReleaseHandles: [GodotNativeObjectPointer] = []
 #endif
+
+func setCanDeferRelease(_ allowed: Bool) {
+    #if SWIFTGODOT_WITH_MULTI_PROCESS
+    let domain = extensionInterface.getCurrenDomain()
+    freeLock.withLockVoid {
+        if allowed {
+            deferredReleaseDisabledDomains.remove(domain)
+        } else {
+            deferredReleaseDisabledDomains.insert(domain)
+        }
+    }
+    #else
+    freeLock.withLockVoid {
+        canDeferRelease = allowed
+    }
+    #endif
+}
 
 private func objectClassName(_ handle: GodotNativeObjectPointer) -> String {
     var sc: StringName.ContentType = StringName.zero
@@ -1097,37 +1125,47 @@ private func removePendingReleaseHandle(_ handle: GodotNativeObjectPointer) {
 /// this is called automatically by Godot's main loop iteration, but it is expose for the sake
 /// of the test suite that wants to release objects without waiting for Godot to run the queue
 public func releasePendingObjects() {
-    var copy: [GodotNativeObjectPointer] = []
+    // Loop until empty so cascading RefCounted releases (for example, an object whose
+    // destruction drops the last reference to a GDScript or another RefCounted) finish
+    // in the same flush rather than spilling into a later MessageQueue flush.
+    while true {
+        var copy: [GodotNativeObjectPointer] = []
 
-    freeLock.withLock {
-        #if SWIFTGODOT_WITH_MULTI_PROCESS
-        let id = extensionInterface.getCurrenDomain()
-        copy = pendingReleaseHandles[id] ?? []
-        pendingReleaseHandles.removeValue(forKey: id)
-        #else
-        copy = pendingReleaseHandles
-        pendingReleaseHandles = []
-        #endif
-    }
-    for handle in copy {
-        // During shutdown, Godot may destroy RefCounted objects before the deferred
-        // queue is flushed; if so, our instance binding free callbacks will remove
-        // the handle from the live tables. In that case, don't call back into Godot
-        // with a stale pointer.
-        guard isTrackedHandle(handle) else { continue }
+        freeLock.withLock {
+            #if SWIFTGODOT_WITH_MULTI_PROCESS
+            let id = extensionInterface.getCurrenDomain()
+            copy = pendingReleaseHandles[id] ?? []
+            pendingReleaseHandles.removeValue(forKey: id)
+            #else
+            copy = pendingReleaseHandles
+            pendingReleaseHandles = []
+            #endif
+        }
+        if copy.isEmpty {
+            break
+        }
+        for handle in copy {
+            // During shutdown, Godot may destroy RefCounted objects before the deferred
+            // queue is flushed; if so, our instance binding free callbacks will remove
+            // the handle from the live tables. In that case, don't call back into Godot
+            // with a stale pointer.
+            guard isTrackedHandle(handle) else {
+                continue
+            }
 
 #if DEBUG
-	// Expensive, calls currentRefCount.
-	// Editor-managed RefCounted objects can reach zero before the deferred flush runs.
-        if let refCount = currentRefCount(handle), refCount <= 0 {
-	    fatalError("We had a zero refCount handle here, this should not happen")
-        }
+            // Expensive, calls currentRefCount.
+            // Editor-managed RefCounted objects can reach zero before the deferred flush runs.
+            if let refCount = currentRefCount(handle), refCount <= 0 {
+                fatalError("We had a zero refCount handle here, this should not happen")
+            }
 #endif
 
-        var result: Bool = false
-        gi.object_method_bind_ptrcall(RefCounted.method_unreference, handle, nil, &result)
-        if result {
-            gi.object_destroy(handle)
+            var result: Bool = false
+            gi.object_method_bind_ptrcall(RefCounted.method_unreference, handle, nil, &result)
+            if result {
+                gi.object_destroy(handle)
+            }
         }
     }
 }
