@@ -128,8 +128,29 @@ func generateBuiltinCtors (_ p: Printer,
                 visibility.append(" required")
             }
         }
-        
+
+        let constructorSignature = ConstructorSignature(typeName: typeName, arguments: args)
+        let customImplementation = customBuiltinConstructorImplementations[constructorSignature]
+        if customImplementation != nil {
+            usedCustomBuiltinImplementations.insert(constructorSignature.description)
+        }
+
+        if customImplementation != nil {
+            emitInlinableAttribute(p)
+        }
         p ("\(visibility) init(\(args))") {
+            if customImplementation != nil {
+                p("#if !CUSTOM_BUILTIN_IMPLEMENTATIONS")
+            }
+            // Emitted however the engine path below ends, including its early returns.
+            defer {
+                if let customImplementation {
+                    p("#else // CUSTOM_BUILTIN_IMPLEMENTATIONS")
+                    p(customImplementation)
+                    p("#endif")
+                }
+            }
+
             // Determine if we have a constructors whose sole job is to initialize the members
             // of the struct, in that case, just do that, do not call into Godot.
             if let margs = m.arguments, let members, margs.count == members.count {
@@ -298,10 +319,12 @@ let skipOperators: [String:[(String,String)]] = [
     "StringName": [("==", "StringName")]
 ]
 
-private struct OperatorSignature: Hashable, ExpressibleByStringLiteral {
+private struct OperatorSignature: Hashable, ExpressibleByStringLiteral, CustomStringConvertible {
     let name: String
     let lhs: String
     let rhs: String
+    
+    var description: String { "\(lhs) \(name) \(rhs)" }
     
     init(name: String, lhs: String, rhs: String) {
         self.name = name
@@ -320,9 +343,11 @@ private struct OperatorSignature: Hashable, ExpressibleByStringLiteral {
     }
 }
 
-private struct MethodSignature: Hashable, ExpressibleByStringLiteral {
+private struct MethodSignature: Hashable, ExpressibleByStringLiteral, CustomStringConvertible {
     let typeName: String
     let methodName: String
+    
+    var description: String { "\(typeName).\(methodName)" }
     
     init(typeName: String, methodName: String) {
         self.typeName = typeName
@@ -335,6 +360,65 @@ private struct MethodSignature: Hashable, ExpressibleByStringLiteral {
         precondition(components.count == 2)
         typeName = String(components[0])
         methodName = String(components[1])
+    }
+}
+
+/// Emits `@inlinable` for a declaration with a custom implementation
+///
+/// Swift bodies are short and only use public API or `@usableFromInline` helpers, so callers in other modules can
+/// inline them. The engine path can't be inlinable (it uses internal function pointers), hence the `#if`.
+///
+/// - Parameters:
+///   - alwaysInline: also emit `@inline(__always)`, for small bodies such as operators. This allows the caller's values
+///     to stay in registers instead of going through memory for a call.
+private func emitInlinableAttribute(_ p: Printer, alwaysInline: Bool = false) {
+    p("#if CUSTOM_BUILTIN_IMPLEMENTATIONS")
+    p(alwaysInline ? "@inlinable @inline(__always)" : "@inlinable")
+    p("#endif")
+}
+
+/// A constructor. Keyed by its Swift declaration: `"Quaternion(axis: Vector3, angle: Float)"`.
+private struct ConstructorSignature: Hashable, ExpressibleByStringLiteral, CustomStringConvertible {
+    let typeName: String
+    let arguments: String
+    
+    var description: String { "\(typeName)(\(arguments))" }
+    
+    init(typeName: String, arguments: String) {
+        self.typeName = typeName
+        self.arguments = arguments
+    }
+    
+    init(stringLiteral value: StringLiteralType) {
+        guard let open = value.firstIndex(of: "("), value.hasSuffix(")") else {
+            preconditionFailure("Expected \"Type(label: Type, ...)\", got \"\(value)\"")
+        }
+        typeName = String(value[..<open])
+        arguments = String(value[value.index(after: open)..<value.index(before: value.endIndex)])
+    }
+}
+
+/// The keys of the custom implementation tables that matched a generated operator, method or constructor.
+///
+/// A key that has no match is a mistake (a misspelled or renamed method), and the engine call it was meant to
+/// replace would silently remain. `validateCustomBuiltinImplementations` turns that into a generator error.
+private var usedCustomBuiltinImplementations: Set<String> = []
+
+/// Fails generation if a custom implementation's key matched nothing in the builtin types that were generated.
+///
+/// - Parameters:
+///   - generatedTypeNames: the builtin types this run generated; keys for other types aren't checked.
+private func validateCustomBuiltinImplementations(generatedTypeNames: Set<String>) {
+    let keys: [(typeName: String, key: String)] =
+        customBuiltinOperatorImplementations.keys.map { ($0.lhs, $0.description) } +
+        customBuiltinMethodImplementations.keys.map { ($0.typeName, $0.description) } +
+        customBuiltinConstructorImplementations.keys.map { ($0.typeName, $0.description) }
+    let unused = keys
+        .filter { generatedTypeNames.contains($0.typeName) && !usedCustomBuiltinImplementations.contains($0.key) }
+        .map(\.key)
+        .sorted()
+    if !unused.isEmpty {
+        fatalError("Custom builtin implementations that had no matching operator, method or constructor: \(unused.joined(separator: ", "))")
     }
 }
 
@@ -379,12 +463,19 @@ func generateBuiltinOperators (_ p: Printer,
             let lhsTypeName = typeName
             let rhsTypeName = getGodotType(SimpleType(type: right), kind: .builtIn)
                         
-            let customImplementation = customBuiltinOperatorImplementations[OperatorSignature(name: swiftOperator, lhs: lhsTypeName, rhs: rhsTypeName)]
+            let operatorSignature = OperatorSignature(name: swiftOperator, lhs: lhsTypeName, rhs: rhsTypeName)
+            let customImplementation = customBuiltinOperatorImplementations[operatorSignature]
+            if customImplementation != nil {
+                usedCustomBuiltinImplementations.insert(operatorSignature.description)
+            }
             
             if let desc = op.description, desc != "" {
                 doc (p, bc, desc)
             }
             
+            if customImplementation != nil {
+                emitInlinableAttribute(p, alwaysInline: true)
+            }
             p ("public static func \(swiftOperator)(lhs: \(lhsTypeName), rhs: \(rhsTypeName)) -> \(retType) "){
                 if customImplementation != nil {
                     p("#if !CUSTOM_BUILTIN_IMPLEMENTATIONS")
@@ -516,8 +607,15 @@ func generateBuiltinMethods (_ p: Printer,
         }
         
         let methodName = escapeSwift(snakeToCamel(m.name))
-        let customImplementation = customBuiltinMethodImplementations[MethodSignature(typeName: bc.name, methodName: methodName)]
+        let methodSignature = MethodSignature(typeName: bc.name, methodName: methodName)
+        let customImplementation = customBuiltinMethodImplementations[methodSignature]
+        if customImplementation != nil {
+            usedCustomBuiltinImplementations.insert(methodSignature.description)
+        }
         
+        if customImplementation != nil {
+            emitInlinableAttribute(p)
+        }
         p ("public\(keyword) func \(methodName)(\(args))\(retSig)") {
             if customImplementation != nil {
                 p("#if !CUSTOM_BUILTIN_IMPLEMENTATIONS")
@@ -686,7 +784,9 @@ func generateBuiltinClasses (values: [JGodotBuiltinClass], outputDir: String?) a
         
         var isContentRepresented: Bool? = nil
                 
-        p ("public \(kind == .isStruct ? "struct" : "final class") \(typeName)\(proto)") {
+        // Builtin structs mirror Godot's memory layout. Since that can't change, we can consider them frozen. With library
+        // evolution, other modules then access their fields directly, and can inline the custom implementations.
+        p ("\(kind == .isStruct ? "@frozen " : "")public \(kind == .isStruct ? "struct" : "final class") \(typeName)\(proto)") {
             if bc.name == "String" {
                 p("""
                 public required init(_ string: String) {
@@ -1220,7 +1320,19 @@ func generateBuiltinClasses (values: [JGodotBuiltinClass], outputDir: String?) a
             }
         }
     }
+    
+    validateCustomBuiltinImplementations(generatedTypeNames: Set(filteredValues.map(\.name)))
 }
+
+// MARK: - Custom implementations
+//
+// Swift bodies for builtin operators, methods and constructors. The generator emits each one under
+// `#if CUSTOM_BUILTIN_IMPLEMENTATIONS`, with the engine call under `#else`.
+//
+// A body must return what the engine call returns: it follows Godot's code expression by expression, in
+// `real_t` (`Float`) arithmetic, including Godot's handling of bad input and, under `#if DEBUG`, the errors Godot
+// reports in debug builds (`MATH_CHECKS`). Short bodies are written here; longer ones call the ports in
+// `Sources/SwiftGodotRuntime/Native/BuiltinMath/`, which link the Godot source they follow.
 
 // MARK: - Custom operators impl
 private let customBuiltinOperatorImplementations: [OperatorSignature: String] = [
@@ -1250,6 +1362,41 @@ private let customBuiltinOperatorImplementations: [OperatorSignature: String] = 
     let rhs = Float(rhs)
     return Vector3(x: lhs.x / rhs, y: lhs.y / rhs, z: lhs.z / rhs)
     """,
+    
+    // MARK: Quaternion
+    "Quaternion * Quaternion": """
+    return lhs.nativeMultiplied(rhs)
+    """,
+    
+    "Quaternion * Vector3": """
+    return lhs.nativeXform(rhs)
+    """,
+    
+    "Quaternion * Double": """
+    return lhs.nativeScaled(Float(rhs))
+    """,
+    
+    // MARK: Basis
+    "Basis * Basis": """
+    return lhs.nativeMultiplied(rhs)
+    """,
+    
+    "Basis * Vector3": """
+    return lhs.nativeXform(rhs)
+    """,
+    
+    "Basis * Double": """
+    return lhs.nativeScaled(Float(rhs))
+    """,
+    
+    // MARK: Transform3D
+    "Transform3D * Transform3D": """
+    return lhs.nativeMultiplied(rhs)
+    """,
+    
+    "Transform3D * Vector3": """
+    return lhs.nativeXform(rhs)
+    """,
 ]
 
 // MARK: - Custom methods impl
@@ -1270,8 +1417,8 @@ private let customBuiltinMethodImplementations: [MethodSignature: String] = [
     """,
     
     "Vector3.length": """
-    // https://github.com/godotengine/godot/blob/f7c567e2f56d6e63f4749387a67e5ea4903c4696/core/math/vector3.h#L476-L481
-    return sqrt(Double(x * x + y * y + z * z))   
+    // Godot takes the square root in real_t (float): https://github.com/godotengine/godot/blob/5b4e0cb0fd279832bbdd69fed5354d4e5ad26f88/core/math/vector3.h#L532-L538
+    return Double(nativeLength())
     """,
     
     "Vector3.lengthSquared": """
@@ -1279,8 +1426,116 @@ private let customBuiltinMethodImplementations: [MethodSignature: String] = [
     return Double(x * x + y * y + z * z)
     """,
     
-    "Vector3.distance": """
-    // https://github.com/godotengine/godot/blob/f7c567e2f56d6e63f4749387a67e5ea4903c4696/core/math/vector3.h#L292-L295
-    return Double((to - self).length())
+    "Vector3.distanceTo": """
+    // https://github.com/godotengine/godot/blob/5b4e0cb0fd279832bbdd69fed5354d4e5ad26f88/core/math/vector3.h#L338-L340
+    return Double((to - self).nativeLength())
+    """,
+    
+    "Vector3.normalized": """
+    return nativeNormalized()
+    """,
+    
+    "Vector3.angleTo": """
+    return Double(nativeAngleTo(to))
+    """,
+    
+    "Vector3.project": """
+    return nativeProject(b)
+    """,
+    
+    // MARK: Quaternion
+    "Quaternion.length": """
+    return Double(nativeLength())
+    """,
+    
+    "Quaternion.lengthSquared": """
+    return Double(nativeLengthSquared())
+    """,
+    
+    "Quaternion.normalized": """
+    return nativeNormalized()
+    """,
+    
+    "Quaternion.inverse": """
+    return nativeInverse()
+    """,
+    
+    "Quaternion.dot": """
+    return Double(nativeDot(with))
+    """,
+    
+    "Quaternion.angleTo": """
+    return Double(nativeAngleTo(to))
+    """,
+    
+    "Quaternion.slerp": """
+    return nativeSlerp(to: to, weight: Float(weight))
+    """,
+    
+    "Quaternion.log": """
+    return nativeLog()
+    """,
+    
+    "Quaternion.exp": """
+    return nativeExp()
+    """,
+    
+    "Quaternion.getEuler": """
+    return nativeGetEuler(order: order)
+    """,
+    
+    "Quaternion.fromEuler": """
+    return nativeFromEuler(euler)
+    """,
+    
+    // MARK: Basis
+    "Basis.determinant": """
+    return Double(nativeDeterminant())
+    """,
+    
+    "Basis.transposed": """
+    return nativeTransposed()
+    """,
+    
+    "Basis.inverse": """
+    return nativeInverse()
+    """,
+    
+    "Basis.orthonormalized": """
+    return nativeOrthonormalized()
+    """,
+    
+    "Basis.getRotationQuaternion": """
+    return nativeGetRotationQuaternion()
+    """,
+    
+    "Basis.getEuler": """
+    return nativeGetEuler(order: order)
+    """,
+    
+    // MARK: Transform3D
+    "Transform3D.affineInverse": """
+    return nativeAffineInverse()
+    """,
+]
+
+// MARK: - Custom constructors impl
+private let customBuiltinConstructorImplementations: [ConstructorSignature: String] = [
+    // MARK: Quaternion
+    "Quaternion(from: Basis)": """
+    self = from.nativeGetQuaternion()
+    """,
+    
+    "Quaternion(axis: Vector3, angle: Float)": """
+    self = Quaternion.nativeFromAxisAngle(axis, angle)
+    """,
+    
+    "Quaternion(arcFrom: Vector3, arcTo: Vector3)": """
+    self = Quaternion.nativeFromArc(arcFrom, arcTo)
+    """,
+    
+    // MARK: Basis
+    "Basis(from: Quaternion)": """
+    self = Basis.nativeFromQuaternion(from)
     """,
 ]
