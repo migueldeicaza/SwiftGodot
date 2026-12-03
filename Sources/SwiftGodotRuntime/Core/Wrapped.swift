@@ -174,6 +174,11 @@ public struct InitContext {
 /// RefCounted, this means that once a RefCounted is passed to the Swift side, that
 /// Godot object will always be destroyed by the Swift wrapper eventually.
 ///
+/// When a user-subclass `Resource` wrapper dies, its native reference is released on
+/// the deferred queue, and the resource leaves `ResourceCache` immediately in `deinit`.
+/// A load of the same path before the flush therefore parses the file again rather than
+/// reusing a native object whose Swift state is gone.
+///
 /// # Type Registration
 ///
 /// Any subclass ends up calling the Wrapped(StringName) constructor which
@@ -572,7 +577,7 @@ public extension _GodotBridgeable where Self: Wrapped {
 func bindSwiftObject(_ object: some Wrapped, _ context: InitContext) {
     let type = Swift.type(of: object)
     let thisTypeName = StringName (stringLiteral: String (describing: type))
-    let frameworkType = thisTypeName == type.godotClassName
+    let frameworkType = isFrameworkWrapper(type)
 
     var callbacks: GDExtensionInstanceBindingCallbacks = Wrapped.bindingCallback
 
@@ -581,13 +586,19 @@ func bindSwiftObject(_ object: some Wrapped, _ context: InitContext) {
     }
 
     // Godot can keep objects alive even after our last wrapper has died. When it does, it still has that wrapper's
-	// reference as its binding. Therefore, we need to reuse that binding. (see `WrappedReference.rebind`).
+    // reference as its binding. Therefore, we need to reuse that binding. (see `WrappedReference.rebind`).
+    var reboundDeadUserType = false
     let reference: WrappedReference = tableLock.withLock {
-        guard let handle = object.handle else { return WrappedReference(object, strong: true) }
+        guard let handle = object.handle else {
+            return WrappedReference(object, strong: true)
+        }
         // Read the entry directly from the global table. A local copy of the dictionary makes the
         // insert below copy all the storage (copy-on-write).
         let existing = frameworkType ? liveFrameworkObjects[handle] : liveSubtypedObjects[handle]
         if let existing, existing.value == nil {
+            if !frameworkType {
+                reboundDeadUserType = true
+            }
             existing.rebind(object, strong: true)
             return existing
         }
@@ -598,6 +609,10 @@ func bindSwiftObject(_ object: some Wrapped, _ context: InitContext) {
             liveSubtypedObjects[handle] = reference
         }
         return reference
+    }
+
+    if reboundDeadUserType {
+        print("SwiftGodot: rebinding dead user subclass wrapper \(type) for handle \(context.handle); prior Swift state was lost")
     }
 
     object.wrapper = reference
@@ -625,7 +640,7 @@ func bindSwiftObject(_ instance: some Wrapped, _ context: InitContext) {
     let handle = context.handle
     let type = Swift.type(of: instance)
     let thisTypeName = StringName (stringLiteral: String (describing: type))
-    let frameworkType = thisTypeName == type.godotClassName
+    let frameworkType = isFrameworkWrapper(type)
     
     var callbacks: GDExtensionInstanceBindingCallbacks
     if frameworkType {
@@ -641,13 +656,17 @@ func bindSwiftObject(_ instance: some Wrapped, _ context: InitContext) {
         strong = true
     }
 
-	// Godot can keep objects alive even after our last wrapper has died. When it does, it still has that wrapper's
-	// reference as its binding. Therefore, we need to reuse that binding. (see `WrappedReference.rebind`).
+    // Godot can keep objects alive even after our last wrapper has died. When it does, it still has that wrapper's
+    // reference as its binding. Therefore, we need to reuse that binding. (see `WrappedReference.rebind`).
+    var reboundDeadUserType = false
     let reference: WrappedReference = tableLock.withLock {
         // Read the entry directly from the global table. A local copy of the dictionary makes the
         // insert below copy all the storage (copy-on-write).
         let existing = frameworkType ? liveFrameworkObjects[handle] : liveSubtypedObjects[handle]
         if let existing, existing.value == nil {
+            if !frameworkType {
+                reboundDeadUserType = true
+            }
             existing.rebind(instance, strong: strong)
             return existing
         }
@@ -658,6 +677,10 @@ func bindSwiftObject(_ instance: some Wrapped, _ context: InitContext) {
             liveSubtypedObjects[handle] = reference
         }
         return reference
+    }
+
+    if reboundDeadUserType {
+        print("SwiftGodot: rebinding dead user subclass wrapper \(type) for handle \(handle); prior Swift state was lost")
     }
     
     instance.wrapper = reference
@@ -1210,6 +1233,8 @@ public enum ReturnedObjectOwnership {
 // - refWrapper: Godot returned an owned Ref<> wrapper that Swift must consume.
 // - godotApiReturn: Godot returned the object through a standard API return slot.
 //   A new wrapper adopts that reference. An existing wrapper releases it.
+//   A user-subclass Resource leaves ResourceCache when its wrapper dies, so a reload
+//   before the deferred flush does not reuse a native handle whose Swift state is gone.
 func handleReturnedObject<T: Wrapped>(
     staticType: T.Type,
     object: Wrapped?,
@@ -1225,16 +1250,6 @@ func handleReturnedObject<T: Wrapped>(
             return
         }
         guard let refCounted = object as? RefCounted else {
-            return
-        }
-        // STOPGAP: a user subclass keeps its state in the Swift object.
-        // If this release leaves only the Swift reference, the wrapper becomes weak
-        // and can die while the native object stays alive until the queued release
-        // runs (`pendingReleaseHandles`). `ResourceCache` can then return that native
-        // object again, and it gets a new wrapper with empty state.
-        // Keep the extra reference in that case, so the wrapper stays strong.
-        // This leaks one reference for each such object, not one for each call.
-        if !isFrameworkWrapper(type(of: refCounted)), refCounted.getReferenceCount() <= 2 {
             return
         }
         refCounted.unreference()
@@ -1271,7 +1286,8 @@ private let godotModuleName = runtimeModuleName.hasSuffix("Runtime")
 
 let SwiftGodot_has_instance_binding = "\(runtimeModuleName)_has_instance_binding"
 
-private func isFrameworkWrapper<T: Object>(_ type: T.Type) -> Bool {
+@_spi(SwiftGodotRuntimePrivate)
+public func isFrameworkWrapper(_ type: Wrapped.Type) -> Bool {
     String(describing: type) == type.godotClassName.description
 }
 
@@ -1846,25 +1862,38 @@ func userTypeBindingFree (_ token: UnsafeMutableRawPointer?, _ instance: UnsafeM
     ObjectFreeObservers.objectFreed(instance)
     if let binding {
         let reference = Unmanaged<WrappedReference>.fromOpaque(binding).takeUnretainedValue()
-        guard let obj = reference.value else { return }
-        let handle = obj.handle
+        if let obj = reference.value {
+            let handle = obj.handle
 
-        tableLock.withLockVoid {
-            if let handle {
-                let removed = liveSubtypedObjects.removeValue(forKey: handle)
-                if removed == nil {
-                    print ("SWIFT ERROR: attempt to release user object we were not aware of: \(obj))")
+            tableLock.withLockVoid {
+                if let handle {
+                    let removed = liveSubtypedObjects.removeValue(forKey: handle)
+                    if removed == nil {
+                        print ("SWIFT ERROR: attempt to release user object we were not aware of: \(obj))")
+                    }
+                } else {
+                    print ("SWIFT ERROR: the object being released already had a nil handle")
                 }
-            } else {
-                print ("SWIFT ERROR: the object being released already had a nil handle")
             }
-        }
 
-	// If the object was queued for destruction, remove it from that queue
-        if let handle {
-            removePendingReleaseHandle(handle)
+            // If the object was queued for destruction, remove it from that queue
+            if let handle {
+                removePendingReleaseHandle(handle)
+            }
+            obj.handle = nil
+        } else if let instance {
+            // For RefCounted objects, `reference.value` is already nil once the Swift wrapper
+            // has deinitialized; remove the stale table entry and any queued deferred release.
+            tableLock.withLockVoid {
+                let removed = liveSubtypedObjects.removeValue(forKey: instance)
+                if removed == nil {
+                    print ("SWIFT ERROR: attempt to release user object we were not aware of: \(instance))")
+                }
+            }
+            removePendingReleaseHandle(instance)
+        } else {
+            print("userTypeBindingFree: instance was nil")
         }
-        obj.handle = nil
     }
 }
 

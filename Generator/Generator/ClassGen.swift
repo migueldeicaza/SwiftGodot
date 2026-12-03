@@ -680,14 +680,38 @@ func processClass (cdef: JGodotExtensionAPIClass, outputDir: String?) async {
             """)
         }
 
-        if cdef.name == "Resource", cdef.methods?.contains(where: { $0.name == "finalize" }) == true {
-            p("""
-            deinit {
-                guard let handle else { return }
-                guard extensionInterface.objectShouldDeinit(object: self) else { return }
-                finalize()
+        if cdef.name == "Resource" {
+            let hasFinalize = cdef.methods?.contains(where: { $0.name == "finalize" }) == true
+            if hasFinalize {
+                p("""
+                deinit {
+                    guard handle != nil else {
+                        return
+                    }
+                    guard extensionInterface.objectShouldDeinit(object: self) else {
+                        return
+                    }
+                    finalize()
+                }
+                """)
+            } else {
+                p("""
+                deinit {
+                    guard handle != nil else {
+                        return
+                    }
+                    guard extensionInterface.objectShouldDeinit(object: self) else {
+                        return
+                    }
+                    // A user subclass keeps its state in this Swift object.
+                    // The native object stays alive until the queued release runs.
+                    // Remove it from ResourceCache now so a reload parses the file again.
+                    if !isFrameworkWrapper(type(of: self)), getReferenceCount() == 1 {
+                        set_path("")
+                    }
+                }
+                """)
             }
-            """)
         }
 
         if cdef.name == "Node" {
