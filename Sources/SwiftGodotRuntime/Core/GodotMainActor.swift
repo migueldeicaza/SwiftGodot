@@ -40,14 +40,35 @@ import GDExtension
 /// see `GodotFrames` and `GodotTasks`.
 @globalActor
 public actor GodotMainActor {
+    /// The shared actor instance.  You do not usually need it: annotate code with
+    /// `@GodotMainActor` instead.
     public static let shared = GodotMainActor()
 
+    /// The executor that runs the actor's jobs on Godot's main thread.
     public nonisolated var unownedExecutor: UnownedSerialExecutor {
         GodotMainActorExecutor.shared.asUnownedSerialExecutor()
     }
 
     /// Runs `operation` synchronously, isolated to `GodotMainActor`, when called on Godot's
     /// main thread.  Traps anywhere else.
+    ///
+    /// Use it from synchronous code that Godot calls on its main thread, such as `_ready`,
+    /// `_process`, a `@Callable` method or a signal callback.  No task is created, and the
+    /// operation runs before this function returns.
+    ///
+    /// ```swift
+    /// override func _process(delta: Double) {
+    ///     GodotMainActor.assumeIsolated {
+    ///         updateHud()     // a @GodotMainActor function
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// - Parameters:
+    ///   - operation: The code to run.
+    ///   - file: The caller's file, reported if called off the main thread.
+    ///   - line: The caller's line, reported if called off the main thread.
+    /// - Returns: The value that `operation` returns.
     public static func assumeIsolated<T>(
         _ operation: @GodotMainActor () throws -> T,
         file: StaticString = #fileID,

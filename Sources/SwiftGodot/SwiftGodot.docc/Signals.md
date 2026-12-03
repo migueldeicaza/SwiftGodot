@@ -153,12 +153,12 @@ the await throws ``SignalAwaitError/payloadMismatch(_:)``.
 ### Which thread resumes
 
 **Execution resumes on the actor you awaited from.** Await from ``GodotMainActor`` and the
-code after the await runs on Godot's main thread, at the start of a frame. Await from a
+code after the await runs on Godot's main thread, when the actor next runs its jobs. Await from a
 bare `Task { }` - which is isolated to nothing - and it resumes on the cooperative thread
 pool, where you must not touch the scene tree.
 
-Avoid `@MainActor` for this, it is not guaranteed to be equivalent to Godot's main thread 
-on any platform, and on several it never is. See <doc:Concurrency>.
+Do not use `@MainActor` for this. It is not guaranteed to be Godot's main thread on any
+platform, and on several platforms it never is. See <doc:Concurrency> for the timing rules.
 
 ## Declaring your own Signals
 

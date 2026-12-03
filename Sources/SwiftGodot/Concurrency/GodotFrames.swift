@@ -171,17 +171,25 @@ final class FrameClock: @unchecked Sendable {
 ///
 /// Every wait throws `CancellationError` when the task is cancelled, and when the engine
 /// shuts down.
+///
+/// Create it with ``init(owner:)`` to make the waits follow a node: they then advance only on
+/// frames where the node is in the tree and can process.  The tasks of a `GodotTasks` get
+/// such a value for their owner.
 public struct GodotFrames: Sendable {
     let owner: FramesOwner?
     let taskToken: UInt64?
 
-    /// Waits that advance every frame.
+    /// Waits that advance every frame, including while the scene tree is paused.
     public init() {
         owner = nil
         taskToken = nil
     }
 
     /// Waits that advance only on frames `owner` can process, and throw once it is freed.
+    ///
+    /// The owner can process when it is in the tree, is not paused, and its process mode is
+    /// not disabled.  The owner is not retained.  After it is freed, a pending wait throws
+    /// `CancellationError` at the start of the next frame.
     @GodotMainActor
     public init(owner: Node) {
         self.owner = FramesOwner(owner)
@@ -230,7 +238,8 @@ public struct GodotFrames: Sendable {
         }
     }
 
-    /// Suspends for `count` frames the owner can process.
+    /// Suspends for `count` frames the owner can process.  Returns at once if `count` is
+    /// zero or less.
     public nonisolated(nonsending) func wait(frames count: Int) async throws {
         for _ in 0 ..< count {
             try await next()
@@ -238,6 +247,9 @@ public struct GodotFrames: Sendable {
     }
 
     /// Suspends for `seconds` of process time.  `Engine.timeScale` is applied, and time when the owner is not processing isn't counted.
+    ///
+    /// Time is counted in whole frames: a wait of more than zero seconds takes at least one
+    /// frame, and ends on the first frame at or after `seconds`.
     public nonisolated(nonsending) func wait(seconds: Double) async throws {
         var elapsed = 0.0
         while elapsed < seconds {
@@ -247,6 +259,9 @@ public struct GodotFrames: Sendable {
     }
 
     /// Checks `condition` now, and then once per frame the owner can process, until it is true.
+    ///
+    /// `condition` runs on the caller's actor.  Call this from `GodotMainActor` if it touches
+    /// Godot objects.
     public nonisolated(nonsending) func waitUntil(_ condition: () -> Bool) async throws {
         try Task.checkCancellation()
         while !condition() {

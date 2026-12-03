@@ -13,7 +13,11 @@
 /// before then (Godot 4.5 and later), or else at the start of the next frame.  Its ``GodotFrames`` waits only advance on frames the owner has processing enabled.
 /// If the owner is freed, the task is immediately cancelled.
 /// Running a task under a name that is already running cancels the earlier one.  Cancelled tasks end at their current wait,
-/// which throws `CancellationError`that the callsite can react to to unwind cleanly.
+/// which throws `CancellationError` that the callsite can react to, to unwind cleanly.  Other
+/// errors thrown from a task are logged.
+///
+/// A running task keeps its `GodotTasks` alive, so releasing your reference does not cancel
+/// its tasks.  Cancel them, or free the owner, to stop them.
 ///
 /// Call ``run(_:file:line:_:)`` on Godot's main thread, as Godot calls a node's methods.
 ///
@@ -51,6 +55,12 @@ public final class GodotTasks: @unchecked Sendable {
         weak var tasks: GodotTasks?
     }
 
+    /// Creates the tasks of `owner`.
+    ///
+    /// The owner is not retained.  Call this on Godot's main thread.
+    ///
+    /// - Parameter owner: The node the tasks follow.  They advance only on frames where it
+    ///   is in the tree and can process, and are cancelled when it is freed.
     public init(owner: Node) {
         self.owner = FramesOwner(owner)
         freeObservation = ObjectFreeObservers.observe(owner) { [weak self] in
@@ -113,7 +123,8 @@ public final class GodotTasks: @unchecked Sendable {
         })
     }
 
-    /// Whether a task named `name` is running.
+    /// Whether a task named `name` is running.  This includes a task that was started but has
+    /// not had its first run yet, and one that is paused with the owner.
     public func isRunning(_ name: String) -> Bool {
         lock.withLock { tasks[name] != nil }
     }
@@ -124,6 +135,10 @@ public final class GodotTasks: @unchecked Sendable {
     }
 
     /// Cancels every task whose name matches.
+    ///
+    /// ```swift
+    /// tasks.cancel { $0.hasPrefix("Attack") }
+    /// ```
     public func cancel(where matches: (String) -> Bool) {
         let removed = lock.withLock { () -> [Entry] in
             let names = tasks.keys.filter(matches)
