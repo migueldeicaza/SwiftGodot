@@ -7,14 +7,14 @@ if [[ ${1:-} == "-h" || ${1:-} == "--help" ]]; then
     echo ""
     echo "Build SwiftGodot, SwiftGodotRuntime, and GDExtension XCFrameworks."
     echo "Set SWIFTGODOT_PLATFORMS to a space-separated subset of:"
-    echo "  macos ios ios-simulator"
+    echo "  macos ios ios-simulator visionos visionos-simulator"
     exit 0
 fi
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 output=${1:-"$root/.build/binary-artifacts"}
 derived_root=${SWIFTGODOT_DERIVED_DATA:-"$root/.build/binary-derived-data"}
-platforms=${SWIFTGODOT_PLATFORMS:-"macos ios ios-simulator"}
+platforms=${SWIFTGODOT_PLATFORMS:-"macos ios ios-simulator visionos visionos-simulator"}
 configuration=Release
 skip_build=${SWIFTGODOT_SKIP_BUILD:-0}
 
@@ -132,6 +132,16 @@ build_platform() {
             sdk=iphonesimulator
             triple_suffix=apple-ios-simulator
             ;;
+        visionos)
+            destination="generic/platform=visionOS"
+            sdk=xros
+            triple_suffix=apple-xros
+            ;;
+        visionos-simulator)
+            destination="generic/platform=visionOS Simulator"
+            sdk=xrsimulator
+            triple_suffix=apple-xros-simulator
+            ;;
         *)
             echo "Unsupported platform: $key" >&2
             exit 1
@@ -181,7 +191,8 @@ build_platform() {
     local deployment_target
     case "$key" in
         macos) deployment_target=14.0 ;;
-        *) deployment_target=17.0 ;;
+        ios|ios-simulator) deployment_target=17.0 ;;
+        visionos|visionos-simulator) deployment_target=26.0 ;;
     esac
     local sdk_path
     sdk_path=$(xcrun --sdk "$sdk" --show-sdk-path)
@@ -203,6 +214,8 @@ build_platform() {
             macos) link_target="$arch-apple-macos$deployment_target" ;;
             ios) link_target="$arch-apple-ios$deployment_target" ;;
             ios-simulator) link_target="$arch-apple-ios$deployment_target-simulator" ;;
+            visionos) link_target="$arch-apple-xros$deployment_target" ;;
+            visionos-simulator) link_target="$arch-apple-xros$deployment_target-simulator" ;;
         esac
         xcrun --sdk "$sdk" swiftc \
             -target "$link_target" \

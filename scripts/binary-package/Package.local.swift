@@ -10,6 +10,7 @@ let package = Package(
     platforms: [
         .macOS(.v14),
         .iOS(.v17),
+        .visionOS(.v26),
     ],
     products: [
         .library(name: "SwiftGodot", targets: ["SwiftGodotSupport"]),
