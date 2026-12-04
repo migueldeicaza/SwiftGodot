@@ -241,10 +241,16 @@ func extension_deinitialize(userData: UnsafeMutableRawPointer?, l: GDExtensionIn
 
     // We differentiate a shutdown from an extension reload by the main loop having been freed; if it has,
     // the engine is shutting down. If it hasn't, then this is a reload and the MessageQueue will survive, remaining safe to use.
-    if level == .servers, Engine.getMainLoop() == nil {
-        // Godot is shutting down, and will delete its MessageQueue next. Anything already queued is still
-        // flushed first, but nothing new may be queued after this point without risking a crash.
-        canDeferRelease = false
+    if Engine.getMainLoop() == nil {
+        // Godot is shutting down. Release what's already queued now, while this level's modules still exist. Godot
+        // uninitializes them right after this callback, and only flushes its MessageQueue for the last time
+        // after all of them. Objects can touch their module's state when released (a GDScript
+        // locks `GDScriptLanguage`'s mutex), so a release left for that final flush crashes.
+        releasePendingObjectsUntilEmpty()
+        if level == .servers {
+            // Godot will delete its MessageQueue next. Nothing new may be queued after this point.
+            canDeferRelease = false
+        }
     }
     if level == .editor {
         EditorInterop.stopLoadingClassDocumentation()

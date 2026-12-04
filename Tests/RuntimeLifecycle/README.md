@@ -2,7 +2,7 @@
 
 Use Godot 4.7 or later.
 
-Build the three dynamic products from this fixture package. Use a separate
+Build the four dynamic products from this fixture package. Use a separate
 scratch directory. Each fixture uses the root package's dynamic SwiftGodot
 product. Thus A and B use the same runtime instance.
 
@@ -26,10 +26,11 @@ for this check.
 
 The runner copies all shared libraries from `--bin-path` to each temporary
 project. It deletes each temporary project after the check. It saves process
-output in `defaults.log` and `unload.log`. It saves exit codes and check results
+output in `defaults.log`, `unload.log` and `modules.log`. It saves exit codes and check results
 in `results.json`. The default timeout is 90 seconds per process.
 
-Use `--scenario defaults` or `--scenario unload` to run one check.
+Use `--scenario defaults`, `--scenario unload` or `--scenario modules` to run
+one check; the default, `--scenario all`, runs all three.
 Use `--timeout SECONDS` to change the timeout.
 
 The defaults check starts the headless editor. The main scene contains a
@@ -93,4 +94,24 @@ scripts/test-runtime-lifecycle --bin-path /path/to/guard/bin --godot /path/to/go
 
 This mode requires exit status 2 and `LIFECYCLE_UNLOAD_LEAK`. Other assertion
 failures use exit status 1. Timeouts and script errors always fail the check.
-Both expected-failure options can be used with `--scenario both`.
+The expected-failure options can be combined with `--scenario all`.
+
+The modules check runs the game, not the editor, for five frames. Its main
+scene contains a `LifecycleScriptHolder`, which compiles a GDScript and attaches
+it to a RefCounted. Godot keeps both alive until late in shutdown, after the
+scene tree is freed and the MessageQueue is flushed for it. Their Swift
+wrappers are released then and queue the release of the native script. Godot
+uninitializes the GDScript module before its final MessageQueue flush, and
+releasing a GDScript locks `GDScriptLanguage`'s mutex. The runtime must release
+queued objects while each level's modules still exist. The process must exit
+with status zero, print `LIFECYCLE_MODULES_READY`, and leak no ObjectDB
+instances.
+
+To check a version with the module shutdown crash, use:
+
+```sh
+scripts/test-runtime-lifecycle --bin-path /path/to/baseline/bin --godot /path/to/godot --output-dir /tmp/lifecycle-modules-baseline --scenario modules --expect-module-crash
+```
+
+This mode requires a process crash with `releasePendingObjects` in Godot's
+crash backtrace.
