@@ -262,6 +262,9 @@ func extension_deinitialize(userData: UnsafeMutableRawPointer?, l: GDExtensionIn
     extensionInterface.setLibrary(userData)
     callback(level)
     if level == .core {
+        // Only filled at shutdown, after `canDeferRelease` went false
+        releaseLateReferences()
+
         // Last one, remove
         extensionDeInitCallbacks.removeValue(forKey: key)
 

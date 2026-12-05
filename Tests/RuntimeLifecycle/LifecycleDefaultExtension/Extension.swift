@@ -8,10 +8,21 @@ class LifecycleDefaultNode: Node {
     @Export var data: LifecycleDefaultResource = LifecycleDefaultResource()
 }
 
+/// Held from Swift until the servers deinitialization stage, when deferred releases are no longer possible.
+var lifecycleLateObject: RefCounted?
+
 func registerLifecycleDefaults(level: ExtensionInitializationLevel) {
     if level == .scene {
         register(type: LifecycleDefaultResource.self)
         register(type: LifecycleDefaultNode.self)
+        lifecycleLateObject = RefCounted()
+    }
+}
+
+func unregisterLifecycleDefaults(level: ExtensionInitializationLevel) {
+    if level == .servers {
+        // Its wrapper deinitializes after the deferred releases stopped. Its reference must still be released.
+        lifecycleLateObject = nil
     }
 }
 
@@ -28,7 +39,7 @@ public func lifecycle_defaults_entry_point(
     initializeSwiftModule(
         godotGetProcAddr, libraryPtr, extensionPtr,
         initHook: registerLifecycleDefaults,
-        deInitHook: { _ in }
+        deInitHook: unregisterLifecycleDefaults
     )
     return 1
 }
