@@ -805,29 +805,7 @@ func processClass (cdef: JGodotExtensionAPIClass, outputDir: String?) async {
                 }
                 return value                
             }
-            
-            /// Internal API
-            public func _macroRcRef() {
-                // no-op, needed for virtual dispatch when RefCounted is stored as Object
-            }
-            
-            /// Internal API
-            public func _macroRcUnref() {
-                // no-op, needed for virtual dispatch when RefCounted is stored as Object
-            }
             """)
-        }
-        
-        if cdef.name == "RefCounted" {
-            p("/// Internal API")
-            p("public final override func _macroRcRef()") {
-                p("reference()")
-            }
-            
-            p("/// Internal API")
-            p("public final override func _macroRcUnref()") {
-                p("unreference()")
-            }
         }
         
         if let signals = cdef.signals {
