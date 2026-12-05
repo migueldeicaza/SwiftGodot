@@ -45,6 +45,10 @@ Instantiated LifecycleDefaultResource used as default value for LifecycleDefault
 
 This fixture uses a manual entry point, as the ManualExtension sample does.
 It registers the Resource before the Node at the scene initialization stage.
+It also holds a `RefCounted` from Swift and drops it at the servers
+deinitialization stage, after deferred releases have stopped. The runtime
+releases that reference at the core deinitialization stage, so it must not
+appear in the exit leak count.
 Its deinitialization hook leaves both classes registered. Thus Godot releases
 the cached Resource default during final ClassDB cleanup. The generated
 entry point would unregister the class at scene deinitialization and release
@@ -59,10 +63,13 @@ The check then unloads A and B. Both classes must be absent from ClassDB.
 The log must contain `LIFECYCLE_UNLOAD_OK`.
 The runner also rejects any native ObjectDB leak warning from this check.
 
-The defaults check permits one cached default reference left at process exit.
+The defaults check permits one cached default reference left at process exit,
+and no other leak.
 Godot releases its cached default after it deletes MessageQueue. The shutdown
 guard skips the wrapper's late native release so it cannot queue work on the
-deleted MessageQueue. The final native reference remains until process exit.
+deleted MessageQueue. Godot clears that cache after the core deinitialization
+stage, too late for the runtime to release it, so the final native reference
+remains until process exit.
 
 The unload check verifies that this guard leaves deferred releases enabled
 while the main loop still exists. Unloading A must not stop B from releasing

@@ -294,8 +294,10 @@ open class Wrapped: Equatable, Identifiable, Hashable {
                 }
                 // Late in shutdown Godot has deleted its MessageQueue. `callDeferred` after that point
                 // crashes. Releasing it right here also isn't safe because this deinit can run inside
-                // Godot's `unreference`. We have to leave the reference to Godot's exit-time cleanup.
+                // Godot's `unreference`. It's released at the last deinitialization level instead
+                // (`releaseLateReferences`).
                 guard canDeferRelease else {
+                    freeLock.withLockVoid { lateReleaseHandles.append((handle, instanceId)) }
                     extensionInterface.objectDeinited(object: self)
                     return
                 }
@@ -1037,6 +1039,9 @@ var freeLock = NIOLock()
 
 /// Whether a RefCounted wrapper's deinit can safely queue the release of its native reference with `callDeferred`
 var canDeferRelease = true
+/// References of wrappers that deinitialized once `canDeferRelease` was false, released by `releaseLateReferences`.
+/// The instance ID tells whether the handle still names the same object.
+var lateReleaseHandles: [(GodotNativeObjectPointer, GDObjectInstanceID)] = []
 #if SWIFTGODOT_WITH_MULTI_PROCESS
 var pendingReleaseHandles: [UInt8: [GodotNativeObjectPointer]] = [:]
 var pendingReleaseCallables: [UInt8: Callable] = [:]
@@ -1124,6 +1129,29 @@ public func releasePendingObjects() {
         }
 #endif
 
+        var result: Bool = false
+        gi.object_method_bind_ptrcall(RefCounted.method_unreference, handle, nil, &result)
+        if result {
+            gi.object_destroy(handle)
+        }
+    }
+}
+
+/// Releases the native references of `RefCounted` wrappers that deinitialized after `canDeferRelease` went false.
+///
+/// Such a wrapper can't queue its release, and can't release at once either (its deinit can run inside Godot's
+/// `unreference`). Godot's own singletons (`TranslationServer`, `EditorSettings`, `ThemeDB`) let go of objects only
+/// after the servers level, so without this their wrappers' references would outlive everything and Godot would
+/// report the objects as leaked. Called at the last deinitialization level, before Godot's final cleanup.
+func releaseLateReferences() {
+    let late = freeLock.withLock {
+        let handles = lateReleaseHandles
+        lateReleaseHandles = []
+        return handles
+    }
+    // An earlier release may have freed an object (a resource holding another), and another may since have
+    // taken its address. Make sure the handle still points to what we expect to ensure our reference hasn't gone stale.
+    for (handle, instanceId) in late where gi.object_get_instance_from_id(instanceId) == handle {
         var result: Bool = false
         gi.object_method_bind_ptrcall(RefCounted.method_unreference, handle, nil, &result)
         if result {
