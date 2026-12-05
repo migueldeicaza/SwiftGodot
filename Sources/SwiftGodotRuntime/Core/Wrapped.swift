@@ -1132,6 +1132,21 @@ public func releasePendingObjects() {
     }
 }
 
+/// Releases queued objects until none are left, including any queued by the releases themselves.
+func releasePendingObjectsUntilEmpty() {
+    while true {
+        let empty = freeLock.withLock {
+            #if SWIFTGODOT_WITH_MULTI_PROCESS
+            (pendingReleaseHandles[extensionInterface.getCurrenDomain()] ?? []).isEmpty
+            #else
+            pendingReleaseHandles.isEmpty
+            #endif
+        }
+        if empty { return }
+        releasePendingObjects()
+    }
+}
+
 /// Clears deferred releases that belong to `id` during extension shutdown.
 public func clearPendingReleaseState(forDomain id: UInt8) {
     freeLock.withLockVoid {
