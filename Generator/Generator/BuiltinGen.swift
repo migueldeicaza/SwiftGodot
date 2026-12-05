@@ -135,8 +135,21 @@ func generateBuiltinCtors (_ p: Printer,
             usedCustomBuiltinImplementations.insert(constructorSignature.description)
         }
 
+        // Constructors that only assign the stored members never call into Godot.
+        var onlyAssignsMembers = false
+        if isStruct, let members {
+            if m.arguments == nil {
+                onlyAssignsMembers = true
+            } else if let margs = m.arguments, margs.count == members.count {
+                onlyAssignsMembers = (0..<margs.count).allSatisfy {
+                    margs[$0].name.starts(with: members[$0].name) && margs[$0].type == members[$0].type
+                }
+            }
+        }
         if customImplementation != nil {
             emitInlinableAttribute(p)
+        } else if onlyAssignsMembers {
+            p("@inlinable")
         }
         p ("\(visibility) init(\(args))") {
             if customImplementation != nil {

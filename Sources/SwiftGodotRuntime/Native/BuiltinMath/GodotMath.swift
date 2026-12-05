@@ -106,6 +106,11 @@ enum GodotMath {
 /// The ports call this where Godot checks its input, with the condition and returned value spelled as in Godot's
 /// source. This ensures that the message matches the engine's. Checks that Godot only makes under `MATH_CHECKS` (debug and editor
 /// builds) are wrapped in `#if DEBUG` by the caller.
+///
+/// - Note: `DEBUG` comes from the Swift build configuration, but `MATH_CHECKS` comes from the Godot build. The two
+///   can disagree. A release build of SwiftGodot (the prebuilt XCFramework, for example) makes no checks, also in
+///   the editor: bad input gives no error, and the result is computed from the input as it is. A debug build of
+///   SwiftGodot makes the checks and returns the fallback values, also with a release export template.
 @usableFromInline @inline(never)
 func reportBuiltinMathError(condition: String, returning: String? = nil, message: String? = nil, function: String = #function, file: String = #fileID, line: Int32 = #line) {
     var description = "Condition \"\(condition)\" is true."
@@ -144,7 +149,7 @@ extension Quaternion {
 }
 
 extension Basis {
-    /// The basis as Godot's `operator String()` formats it (by columns). User for error messages.
+    /// The basis as Godot's `operator String()` formats it (by columns). Used for error messages.
     @usableFromInline
     var mathDescription: String {
         return "[X: \(nativeColumn(0).mathDescription), Y: \(nativeColumn(1).mathDescription), Z: \(nativeColumn(2).mathDescription)]"
