@@ -26,11 +26,12 @@ for this check.
 
 The runner copies all shared libraries from `--bin-path` to each temporary
 project. It deletes each temporary project after the check. It saves process
-output in `defaults.log`, `unload.log` and `modules.log`. It saves exit codes and check results
-in `results.json`. The default timeout is 90 seconds per process.
+output in `defaults.log`, `unload.log` and `modules.log`. It saves exit codes
+and check results in `results.json`. The default timeout is 90 seconds per process.
 
 Use `--scenario defaults`, `--scenario unload` or `--scenario modules` to run
-one check; the default, `--scenario all`, runs all three.
+one check. The default, `--scenario all`, runs all three checks.
+`--scenario both` is an alias of `all`.
 Use `--timeout SECONDS` to change the timeout.
 
 The defaults check starts the headless editor. The main scene contains a
@@ -97,15 +98,16 @@ failures use exit status 1. Timeouts and script errors always fail the check.
 The expected-failure options can be combined with `--scenario all`.
 
 The modules check runs the game, not the editor, for five frames. Its main
-scene contains a `LifecycleScriptHolder`, which compiles a GDScript and attaches
-it to a RefCounted. Godot keeps both alive until late in shutdown, after the
-scene tree is freed and the MessageQueue is flushed for it. Their Swift
-wrappers are released then and queue the release of the native script. Godot
-uninitializes the GDScript module before its final MessageQueue flush, and
-releasing a GDScript locks `GDScriptLanguage`'s mutex. The runtime must release
-queued objects while each level's modules still exist. The process must exit
-with status zero, print `LIFECYCLE_MODULES_READY`, and leak no ObjectDB
-instances.
+scene contains a `LifecycleScriptHolder`. The holder compiles a GDScript and
+attaches it to a RefCounted. Godot keeps both objects alive until late in
+shutdown. At that time, Godot has freed the scene tree and flushed the
+MessageQueue. Then Godot releases the Swift wrappers, and each wrapper queues
+the release of its native object. Godot uninitializes the GDScript module
+before its final MessageQueue flush. The release of a GDScript locks the mutex
+of `GDScriptLanguage`. Thus the runtime must release the queued objects while
+the modules of each level still exist. The process must exit with status zero,
+print `LIFECYCLE_MODULES_READY`, and leak no ObjectDB instances. The fixture
+project flushes stdout on each print, so a crash cannot discard the marker.
 
 To check a version with the module shutdown crash, use:
 
@@ -113,5 +115,7 @@ To check a version with the module shutdown crash, use:
 scripts/test-runtime-lifecycle --bin-path /path/to/baseline/bin --godot /path/to/godot --output-dir /tmp/lifecycle-modules-baseline --scenario modules --expect-module-crash
 ```
 
-This mode requires a process crash with `releasePendingObjects` in Godot's
-crash backtrace.
+This mode requires a process crash with `releasePendingObjects` in the crash
+backtrace. The runner reads Godot's backtrace and, on macOS, the crash report.
+The crash report has symbols when Godot prints none.
+The `module_release_evidence` key in `results.json` records this evidence.

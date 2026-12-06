@@ -161,12 +161,15 @@ final class GodotMainActorExecutor: SerialExecutor, @unchecked Sendable {
         condition.unlock()
 
         // Deferred calls are safe to queue from any thread, until the engine starts to
-        // delete its message queue.
-        if requestPump && canDeferRelease {
-            Callable { _ in
-                GodotMainActorExecutor.shared.installPump()
-                return nil
-            }.callDeferred()
+        // delete its message queue. The check and the call happen under `freeLock` (see `setCanDeferRelease`).
+        if requestPump {
+            freeLock.withLockVoid {
+                guard canDeferReleaseLocked() else { return }
+                Callable { _ in
+                    GodotMainActorExecutor.shared.installPump()
+                    return nil
+                }.callDeferred()
+            }
         }
     }
 
