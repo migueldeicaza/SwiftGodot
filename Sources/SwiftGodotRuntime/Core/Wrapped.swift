@@ -293,6 +293,7 @@ open class Wrapped: Equatable, Identifiable, Hashable {
                     return
                 }
                 var queued = false
+                var late = false
                 #if SWIFTGODOT_WITH_MULTI_PROCESS
                 let id = extensionInterface.getCurrenDomain()
                 #endif
@@ -301,8 +302,11 @@ open class Wrapped: Equatable, Identifiable, Hashable {
                 freeLock.withLockVoid {
                     // Late in shutdown Godot deletes its MessageQueue. `callDeferred` after that point
                     // crashes. Releasing it right here also isn't safe because this deinit can run inside
-                    // Godot's `unreference`. We have to leave the reference to Godot's exit-time cleanup.
-                    guard canDeferReleaseLocked() else { return }
+                    // Godot's `unreference`.
+                    guard canDeferReleaseLocked() else {
+                        late = true
+                        return
+                    }
                     queued = true
                     #if SWIFTGODOT_WITH_MULTI_PROCESS
                     if pendingReleaseCallables[id] == nil {
@@ -329,6 +333,13 @@ open class Wrapped: Equatable, Identifiable, Hashable {
                     #endif
                 }
                 guard queued else {
+                    // Release the reference at the core deinitialization level if that's safe, or leave it to
+                    // Godot's exit-time cleanup.
+                    if late, isReleasableLate {
+                        freeLock.withLockVoid {
+                            lateReleases.append(LateRelease(handle: handle, instanceId: instanceId, domainId: domainId))
+                        }
+                    }
                     extensionInterface.objectDeinited(object: self)
                     return
                 }
@@ -354,6 +365,17 @@ open class Wrapped: Equatable, Identifiable, Hashable {
         free_callback: frameworkTypeBindingFree,
         reference_callback: frameworkTypeBindingReference)
     #endif
+
+    /// Whether Godot can destroy this wrapper's object at the core deinitialization level.
+    ///
+    /// At that level Godot has deleted its servers (`RenderingServer`, `TextServerManager`), its script languages and
+    /// the extension classes. Thus only objects of the classes in `lateReleasableClasses` qualify, whose destructors
+    /// use none of them. An instance of a Swift class, or an object with a script, never qualifies.
+    private var isReleasableLate: Bool {
+        guard let handle, isFrameworkWrapper(type(of: self)) else { return false }
+        guard lateReleasableClassTags.contains(where: { gi.object_cast_to(handle, $0) != nil }) else { return false }
+        return (self as? Object)?.getScript() == nil
+    }
 
     /// Returns the Godot's class name as a `StringName`, returns the empty string on error
     public var godotClassName: StringName {
@@ -1070,6 +1092,30 @@ func setCanDeferRelease(_ value: Bool) {
     }
 }
 
+/// A reference that a wrapper couldn't release when it deinitialized, after deferred calls stopped.
+struct LateRelease {
+    let handle: GodotNativeObjectPointer
+    /// Tells whether `handle` still names the same object.
+    let instanceId: GDObjectInstanceID
+    let domainId: UInt8
+}
+
+/// The references that `releaseLateReferences` releases at the core deinitialization level. Use only under `freeLock`.
+var lateReleases: [LateRelease] = []
+
+/// The classes whose objects Godot can destroy at the core deinitialization level (see `Wrapped.isReleasableLate`).
+///
+/// Godot singletons that it deletes after the servers deinitialization level hold these: `InputMap` holds input events
+/// (and through `InputEventShortcut`, shortcuts), and `TranslationServer` holds translations.
+let lateReleasableClasses = ["InputEvent", "Shortcut", "Translation"]
+
+private var lateReleasableClassTags: [UnsafeMutableRawPointer] {
+    lateReleasableClasses.compactMap { name in
+        var className = FastStringName(name)
+        return gi.classdb_get_class_tag(&className.content)
+    }
+}
+
 #if SWIFTGODOT_WITH_MULTI_PROCESS
 var pendingReleaseHandles: [UInt8: [GodotNativeObjectPointer]] = [:]
 var pendingReleaseCallables: [UInt8: Callable] = [:]
@@ -1180,9 +1226,35 @@ func releasePendingObjectsUntilEmpty() {
     }
 }
 
+/// Releases the references in `lateReleases` that belong to the current domain.
+///
+/// A release can make Godot drop its last reference to another object whose wrapper then adds its own reference to
+/// the list. Thus this releases until no references are left.
+func releaseLateReferences() {
+    let domain = extensionInterface.getCurrenDomain()
+    while true {
+        let batch: [LateRelease] = freeLock.withLock {
+            let batch = lateReleases.filter { $0.domainId == domain }
+            lateReleases.removeAll { $0.domainId == domain }
+            return batch
+        }
+        if batch.isEmpty { return }
+        // An earlier release may have freed an object, and another may since have taken its address.
+        for entry in batch where extensionInterface.objectIsValid(handle: entry.handle, instanceId: entry.instanceId,
+                                                                    domainId: entry.domainId) {
+            var result: Bool = false
+            gi.object_method_bind_ptrcall(RefCounted.method_unreference, entry.handle, nil, &result)
+            if result {
+                gi.object_destroy(entry.handle)
+            }
+        }
+    }
+}
+
 /// Clears deferred releases that belong to `id` during extension shutdown.
 public func clearPendingReleaseState(forDomain id: UInt8) {
     freeLock.withLockVoid {
+        lateReleases.removeAll { $0.domainId == id }
         #if SWIFTGODOT_WITH_MULTI_PROCESS
         pendingReleaseHandles.removeValue(forKey: id)
         pendingReleaseCallables.removeValue(forKey: id)

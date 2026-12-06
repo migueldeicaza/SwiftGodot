@@ -2,7 +2,7 @@
 
 Use Godot 4.7 or later.
 
-Build the four dynamic products from this fixture package. Use a separate
+Build the five dynamic products from this fixture package. Use a separate
 scratch directory. Each fixture uses the root package's dynamic SwiftGodot
 product. Thus A and B use the same runtime instance.
 
@@ -26,11 +26,12 @@ for this check.
 
 The runner copies all shared libraries from `--bin-path` to each temporary
 project. It deletes each temporary project after the check. It saves process
-output in `defaults.log`, `unload.log` and `modules.log`. It saves exit codes
+output in `defaults.log`, `unload.log`, `modules.log` and `late.log`. It saves exit codes
 and check results in `results.json`. The default timeout is 90 seconds per process.
 
-Use `--scenario defaults`, `--scenario unload` or `--scenario modules` to run
-one check. The default, `--scenario all`, runs all three checks.
+Use `--scenario defaults`, `--scenario unload`, `--scenario modules` or
+`--scenario late` to run one check. The default, `--scenario all`, runs all
+four checks.
 `--scenario both` is an alias of `all`.
 Use `--timeout SECONDS` to change the timeout.
 
@@ -119,3 +120,19 @@ This mode requires a process crash with `releasePendingObjects` in the crash
 backtrace. The runner reads Godot's backtrace and, on macOS, the crash report.
 The crash report has symbols when Godot prints none.
 The `module_release_evidence` key in `results.json` records this evidence.
+
+The late check runs the game for five frames, with `--verbose`. Its main scene
+contains a `LifecycleLateHolder`. The holder gives objects to Godot singletons
+that Godot deletes after the servers deinitialization level. `InputMap` gets an
+`InputEventKey` and an `InputEventShortcut`. The shortcut event holds a
+`Shortcut`, and the `Shortcut` holds a second `InputEventKey`.
+`TranslationServer` gets a `Translation` and a `LifecycleLateTranslation`, a
+Swift subclass of `Translation`. Their wrappers deinitialize after deferred
+releases stop. The runtime must release the framework objects at the core
+deinitialization level. When the runtime destroys the shortcut event, Godot
+drops the `Shortcut` and then its event. The runtime must release them too.
+The runtime must not destroy the Swift class instance, because Godot has
+unregistered its class. The process must exit with status zero and print
+`LIFECYCLE_LATE_READY`. Godot must report one leaked instance, with the ID
+that the fixture prints after `LIFECYCLE_LATE_KEPT:`. Godot prints no class
+name for that instance, because the class is unregistered.

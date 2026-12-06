@@ -218,8 +218,11 @@ func extension_initialize(userData: UnsafeMutableRawPointer?, l: GDExtensionInit
         extensionInterface.setLibrary(userData)
     }
     if level == .core {
-        // A host can start another engine in this process after an earlier one shut down.
+        // A host can start another engine in this process after an earlier one shut down. That engine has a new
+        // MessageQueue and ObjectDB.
         setCanDeferRelease(true)
+        let domain = extensionInterface.getCurrenDomain()
+        freeLock.withLockVoid { lateReleases.removeAll { $0.domainId == domain } }
     }
     if level == .scene {
         extensionInterface.classDBReady = true
@@ -276,6 +279,10 @@ func extension_deinitialize(userData: UnsafeMutableRawPointer?, l: GDExtensionIn
         // The callback can drop the last Swift references to objects of this level. Release them before Godot
         // uninitializes the level. At `.servers`, this also releases what other threads queued before the line above.
         releasePendingObjectsUntilEmpty()
+        if level == .core {
+            // Godot singletons that it deletes after the servers level dropped these.
+            releaseLateReferences()
+        }
     }
     if level == .core, let key, extensionDeInitCallbacks[key] != nil {
         // Last one, remove

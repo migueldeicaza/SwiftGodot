@@ -19,7 +19,9 @@ DEFAULTS_WARNING = ('Instantiated LifecycleDefaultResource used as default value
 MODULES_READY = "LIFECYCLE_MODULES_READY"
 EXTENSIONS = {"defaults": ["LifecycleDefaultExtension"],
               "unload": ["LifecycleExtensionA", "LifecycleExtensionB"],
-              "modules": ["LifecycleModuleExtension"]}
+              "modules": ["LifecycleModuleExtension"],
+              "late": ["LifecycleLateExtension"]}
+LATE_READY = "LIFECYCLE_LATE_READY"
 
 
 def crash_report(scenario, pid, started, output_dir):
@@ -63,7 +65,7 @@ def arguments():
     parser.add_argument("--godot", default="godot", help="Godot executable path or command")
     parser.add_argument("--output-dir", required=True, type=Path)
     # "both" is the old name of "all", from when there were two scenarios.
-    parser.add_argument("--scenario", choices=("defaults", "unload", "modules", "all", "both"), default="all")
+    parser.add_argument("--scenario", choices=("defaults", "unload", "modules", "late", "all", "both"), default="all")
     parser.add_argument("--expect-shutdown-crash", action="store_true")
     parser.add_argument("--expect-unload-leak", action="store_true")
     parser.add_argument("--expect-module-crash", action="store_true")
@@ -91,7 +93,8 @@ def prepare_project(scenario, project, binaries):
     symbols = {"LifecycleDefaultExtension": "lifecycle_defaults_entry_point",
                "LifecycleExtensionA": "lifecycle_a_entry_point",
                "LifecycleExtensionB": "lifecycle_b_entry_point",
-               "LifecycleModuleExtension": "lifecycle_modules_entry_point"}
+               "LifecycleModuleExtension": "lifecycle_modules_entry_point",
+               "LifecycleLateExtension": "lifecycle_late_entry_point"}
     for name in EXTENSIONS[scenario]:
         library = next((item for item in binaries if item.name in
                         [name + suffix for suffix in LIBRARY_SUFFIXES] +
@@ -104,7 +107,7 @@ def prepare_project(scenario, project, binaries):
             "windows" if library.suffix == ".dll" else "linux")
         descriptor += f'{platform}="res://bin/{library.name}"\n'
         (destination / (name + ".gdextension")).write_text(descriptor)
-    if scenario in ("defaults", "modules"):
+    if scenario in ("defaults", "modules", "late"):
         # These run without an import, which is what would list the extensions for loading.
         cache = project / ".godot"
         cache.mkdir()
@@ -122,6 +125,9 @@ def run_scenario(args, scenario, binaries):
             command += ["--editor", "--import"]
         elif scenario == "modules":
             command += ["--quit-after", "5"]
+        elif scenario == "late":
+            # Verbose, so Godot names the leaked instances.
+            command += ["--quit-after", "5", "--verbose"]
         else:
             command += ["--script", "res://check.gd"]
         environment = os.environ.copy()
@@ -187,7 +193,15 @@ def run_scenario(args, scenario, binaries):
                 with log_path.open("a") as log:
                     log.write("\nCrash report: " + report_path + "\nTriggered thread:\n" +
                               faulting_stack + "\n")
-        if scenario == "modules":
+        # Godot prints the ID of each leaked instance in verbose mode.
+        leaked_ids = re.findall(r"^Leaked instance: \w*:(\d+)", output, re.MULTILINE)
+        if scenario == "late":
+            # The late check expects only the instance of its Swift class to leak.
+            kept_ids = re.findall(r"LIFECYCLE_LATE_KEPT: (\d+)", output)
+            expected = False
+            passed = (not timed_out and not unrelated_failure and LATE_READY in output and returncode == 0 and
+                      bool(kept_ids) and leaked_ids == kept_ids)
+        elif scenario == "modules":
             expected = args.expect_module_crash
             passed = (not timed_out and not unrelated_failure and MODULES_READY in output and
                       ((crashed and module_release) if expected else returncode == 0))
@@ -208,7 +222,8 @@ def run_scenario(args, scenario, binaries):
                 "timed_out": timed_out, "expected_failure": expected,
                 "exit_instance_leaks": exit_instance_leaks,
                 "deferred_release_evidence": deferred_release,
-                "module_release_evidence": module_release, "log": str(log_path),
+                "module_release_evidence": module_release, "leaked_instance_ids": leaked_ids,
+                "log": str(log_path),
                 "crash_report": report_path, "crash_thread_symbols": report_symbols}
 
 
