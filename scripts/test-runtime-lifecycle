@@ -16,9 +16,15 @@ FIXTURES = Path(__file__).resolve().parents[1] / "Tests" / "RuntimeLifecycle"
 LIBRARY_SUFFIXES = (".dylib", ".so", ".dll")
 DEFAULTS_WARNING = ('Instantiated LifecycleDefaultResource used as default value for '
                     'LifecycleDefaultNode\'s "data" property.')
+MODULES_READY = "LIFECYCLE_MODULES_READY"
+EXTENSIONS = {"defaults": ["LifecycleDefaultExtension"],
+              "unload": ["LifecycleExtensionA", "LifecycleExtensionB"],
+              "modules": ["LifecycleModuleExtension"],
+              "late": ["LifecycleLateExtension"]}
+LATE_READY = "LIFECYCLE_LATE_READY"
 
 
-def crash_report(pid, started, output_dir):
+def crash_report(scenario, pid, started, output_dir):
     """Copy the macOS report for this process and read its faulting stack."""
     if sys.platform != "darwin":
         return None, []
@@ -42,7 +48,7 @@ def crash_report(pid, started, output_dir):
                         if thread.get("triggered"):
                             symbols.extend(frame.get("symbol", "")
                                            for frame in thread.get("frames", []))
-                    destination = output_dir / ("defaults-crash-" + source.name)
+                    destination = output_dir / (scenario + "-crash-" + source.name)
                     shutil.copy2(source, destination)
                     return str(destination), symbols
             except (OSError, ValueError):
@@ -58,17 +64,23 @@ def arguments():
     parser.add_argument("--bin-path", required=True, type=Path)
     parser.add_argument("--godot", default="godot", help="Godot executable path or command")
     parser.add_argument("--output-dir", required=True, type=Path)
-    parser.add_argument("--scenario", choices=("defaults", "unload", "both"), default="both")
+    # "both" is the old name of "all", from when there were two scenarios.
+    parser.add_argument("--scenario", choices=("defaults", "unload", "modules", "late", "all", "both"), default="all")
     parser.add_argument("--expect-shutdown-crash", action="store_true")
     parser.add_argument("--expect-unload-leak", action="store_true")
+    parser.add_argument("--expect-module-crash", action="store_true")
     parser.add_argument("--timeout", type=float, default=90)
     args = parser.parse_args()
+    if args.scenario == "both":
+        args.scenario = "all"
     if args.timeout <= 0:
         parser.error("Use a positive timeout.")
-    if args.expect_shutdown_crash and args.scenario == "unload":
+    if args.expect_shutdown_crash and args.scenario not in ("defaults", "all"):
         parser.error("--expect-shutdown-crash requires the defaults scenario.")
-    if args.expect_unload_leak and args.scenario == "defaults":
+    if args.expect_unload_leak and args.scenario not in ("unload", "all"):
         parser.error("--expect-unload-leak requires the unload scenario.")
+    if args.expect_module_crash and args.scenario not in ("modules", "all"):
+        parser.error("--expect-module-crash requires the modules scenario.")
     return args
 
 
@@ -78,12 +90,12 @@ def prepare_project(scenario, project, binaries):
     destination.mkdir()
     for library in binaries:
         shutil.copy2(library, destination / library.name)
-    names = (["LifecycleDefaultExtension"] if scenario == "defaults" else
-             ["LifecycleExtensionA", "LifecycleExtensionB"])
     symbols = {"LifecycleDefaultExtension": "lifecycle_defaults_entry_point",
                "LifecycleExtensionA": "lifecycle_a_entry_point",
-               "LifecycleExtensionB": "lifecycle_b_entry_point"}
-    for name in names:
+               "LifecycleExtensionB": "lifecycle_b_entry_point",
+               "LifecycleModuleExtension": "lifecycle_modules_entry_point",
+               "LifecycleLateExtension": "lifecycle_late_entry_point"}
+    for name in EXTENSIONS[scenario]:
         library = next((item for item in binaries if item.name in
                         [name + suffix for suffix in LIBRARY_SUFFIXES] +
                         ["lib" + name + suffix for suffix in LIBRARY_SUFFIXES]), None)
@@ -95,11 +107,12 @@ def prepare_project(scenario, project, binaries):
             "windows" if library.suffix == ".dll" else "linux")
         descriptor += f'{platform}="res://bin/{library.name}"\n'
         (destination / (name + ".gdextension")).write_text(descriptor)
-    if scenario == "defaults":
+    if scenario in ("defaults", "modules", "late"):
+        # These run without an import, which is what would list the extensions for loading.
         cache = project / ".godot"
         cache.mkdir()
         (cache / "extension_list.cfg").write_text(
-            "res://bin/LifecycleDefaultExtension.gdextension\n")
+            "".join(f"res://bin/{name}.gdextension\n" for name in EXTENSIONS[scenario]))
 
 
 def run_scenario(args, scenario, binaries):
@@ -110,6 +123,11 @@ def run_scenario(args, scenario, binaries):
         command = [args.godot, "--headless", "--path", str(project)]
         if scenario == "defaults":
             command += ["--editor", "--import"]
+        elif scenario == "modules":
+            command += ["--quit-after", "5"]
+        elif scenario == "late":
+            # Verbose, so Godot names the leaked instances.
+            command += ["--quit-after", "5", "--verbose"]
         else:
             command += ["--script", "res://check.gd"]
         environment = os.environ.copy()
@@ -143,7 +161,9 @@ def run_scenario(args, scenario, binaries):
                     unrelated_failure = True
         exit_instance_leaks = sum(int(count) for count in re.findall(
             r"(\d+) ObjectDB instances? (?:was|were) leaked at exit", output))
-        if scenario == "unload" and not args.expect_unload_leak and exit_instance_leaks:
+        expects_failure = ((scenario == "unload" and args.expect_unload_leak) or
+                           (scenario == "modules" and args.expect_module_crash))
+        if scenario in ("unload", "modules") and not expects_failure and exit_instance_leaks:
             unrelated_failure = True
         # The accepted shutdown policy leaves the one cached default reference.
         if scenario == "defaults" and exit_instance_leaks > 1:
@@ -152,19 +172,40 @@ def run_scenario(args, scenario, binaries):
             re.search(r"callDeferred|call_deferredp", output, re.IGNORECASE) and
             re.search(r"Wrapped\.deinit|Resource\.deinit|userTypeBindingReference", output))
         crashed = returncode < 0 or returncode in (132, 133, 134, 136, 137, 138, 139)
+        # The crash path of the modules scenario: Godot's last MessageQueue flush releasing a script after its
+        # module is gone.
+        module_release = scenario == "modules" and "releasePendingObjects" in output
         report_path, report_symbols = None, []
-        if scenario == "defaults" and args.expect_shutdown_crash and crashed and not timed_out:
-            report_path, report_symbols = crash_report(process.pid, started, args.output_dir)
+        expects_crash = ((scenario == "defaults" and args.expect_shutdown_crash) or
+                         (scenario == "modules" and args.expect_module_crash))
+        if expects_crash and crashed and not timed_out:
+            # Godot's own backtrace has no symbols in some builds, so read the macOS crash report too.
+            report_path, report_symbols = crash_report(scenario, process.pid, started, args.output_dir)
             faulting_stack = "\n".join(report_symbols)
-            report_evidence = bool(re.search(r"Callable\.callDeferred|call_deferredp", faulting_stack)
-                                   and re.search(r"Wrapped\.deinit|Resource\.deinit|userTypeBindingReference",
-                                                 faulting_stack))
-            deferred_release = deferred_release or report_evidence
+            if scenario == "modules":
+                module_release = module_release or "releasePendingObjects" in faulting_stack
+            else:
+                report_evidence = bool(re.search(r"Callable\.callDeferred|call_deferredp", faulting_stack)
+                                       and re.search(r"Wrapped\.deinit|Resource\.deinit|userTypeBindingReference",
+                                                     faulting_stack))
+                deferred_release = deferred_release or report_evidence
             if report_path:
                 with log_path.open("a") as log:
                     log.write("\nCrash report: " + report_path + "\nTriggered thread:\n" +
                               faulting_stack + "\n")
-        if scenario == "defaults":
+        # Godot prints the ID of each leaked instance in verbose mode.
+        leaked_ids = re.findall(r"^Leaked instance: \w*:(\d+)", output, re.MULTILINE)
+        if scenario == "late":
+            # The late check expects only the instance of its Swift class to leak.
+            kept_ids = re.findall(r"LIFECYCLE_LATE_KEPT: (\d+)", output)
+            expected = False
+            passed = (not timed_out and not unrelated_failure and LATE_READY in output and returncode == 0 and
+                      bool(kept_ids) and leaked_ids == kept_ids)
+        elif scenario == "modules":
+            expected = args.expect_module_crash
+            passed = (not timed_out and not unrelated_failure and MODULES_READY in output and
+                      ((crashed and module_release) if expected else returncode == 0))
+        elif scenario == "defaults":
             ready = DEFAULTS_WARNING in output
             expected = args.expect_shutdown_crash
             passed = (not timed_out and not unrelated_failure and ready and
@@ -180,7 +221,9 @@ def run_scenario(args, scenario, binaries):
         return {"scenario": scenario, "passed": passed, "returncode": returncode,
                 "timed_out": timed_out, "expected_failure": expected,
                 "exit_instance_leaks": exit_instance_leaks,
-                "deferred_release_evidence": deferred_release, "log": str(log_path),
+                "deferred_release_evidence": deferred_release,
+                "module_release_evidence": module_release, "leaked_instance_ids": leaked_ids,
+                "log": str(log_path),
                 "crash_report": report_path, "crash_thread_symbols": report_symbols}
 
 
@@ -192,7 +235,7 @@ def main():
                       if item.is_file() and item.name.endswith(LIBRARY_SUFFIXES))
     if not binaries:
         raise RuntimeError("No shared libraries were found in --bin-path.")
-    scenarios = ("defaults", "unload") if args.scenario == "both" else (args.scenario,)
+    scenarios = tuple(EXTENSIONS) if args.scenario == "all" else (args.scenario,)
     results = []
     for scenario in scenarios:
         result = run_scenario(args, scenario, binaries)
