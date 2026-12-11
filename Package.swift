@@ -72,7 +72,7 @@ let stableInterfaceSettings: [SwiftSetting] = emitStableInterfaces ? [
             "-emit-module-interface",
             "-Xfrontend", "-module-interface-preserve-types-as-written",
         ],
-        .when(platforms: [.macOS, .iOS], configuration: .release)
+        .when(platforms: [.macOS, .iOS, .visionOS], configuration: .release)
     ),
 ] : []
 let generatedTargetStaticCacheSettings: [SwiftSetting] = staticCachesOnMacOS ? [
@@ -393,7 +393,8 @@ let package = Package(
     name: swiftGodotPackageName,
     platforms: [
         .macOS(.v14),
-        .iOS (.v17)
+        .iOS (.v17),
+        .visionOS(.v26)
     ],
     products: products,
     traits: [
