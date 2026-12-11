@@ -31,6 +31,16 @@ public func _wrapCallableResult<T>(_ value: T) -> FastVariant? where T: RawRepre
     value.toFastVariant()
 }
 
+/// Internal API. Godot enum.
+///
+/// Godot enums are both `VariantConvertible` (through `_GodotBridgeableEnum`) and `RawRepresentable`, so they match the
+/// overloads equally well. This more specific overload resolves the ambiguity.
+@inline(__always)
+@inlinable
+public func _wrapCallableResult<T>(_ value: T) -> FastVariant? where T: _GodotBridgeableEnum {
+    value.toFastVariant()
+}
+
 /// Internal API. Object.
 @inline(__always)
 @inlinable

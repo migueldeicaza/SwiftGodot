@@ -183,6 +183,25 @@ public func _invokeSetter<T>(
     }
 }
 
+/// Internal API. Godot enum.
+///
+/// Godot enums are both `VariantConvertible` (through `_GodotBridgeableEnum`) and `RawRepresentable`, so they match both
+/// overloads equally well. This more specific overload resolves the ambiguity.
+@inline(__always)
+@inlinable
+public func _invokeSetter<T>(
+    _ arguments: borrowing Arguments,
+    _ name: StaticString,
+    _ old: T,
+    _ set: (T) -> Void
+) where T: _GodotBridgeableEnum {
+    do {
+        set(try arguments.argument(ofType: T.self, at: 0))
+    } catch {
+        GD.printErr(error.description)
+    }
+}
+
 // MARK: Failures with diagnostics
 /// Internal API. Catch-all-overload for optional unsupported types.
 @available(*, unavailable, message: "The type is not supported by @Export macro")

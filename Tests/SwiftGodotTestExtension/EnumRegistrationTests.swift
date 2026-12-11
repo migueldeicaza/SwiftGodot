@@ -59,6 +59,35 @@ class EnumRegistrationHost: Node {
 
     // Cross-feature: an exported property whose type is an auto-registered enum.
     @Export var mode: IntEnum = .a
+
+    // Engine enums are both VariantConvertible (_GodotBridgeableEnum) and RawRepresentable. We have to make sure
+    // that it resolves to just one option when exporting an engine enum or using one as a @Callable argument
+    @Export var key: Key = .none
+
+    var lastKeyPressed: Key = .none
+
+    @Callable
+    func pressKey(_ key: Key) {
+        lastKeyPressed = key
+    }
+
+    @Callable
+    func echoKey(_ key: Key) -> Key {
+        key
+    }
+
+    // A global enum and a class-scoped one as results.
+    @Callable
+    func okError() -> GodotError {
+        .ok
+    }
+
+    @Callable
+    func mouseCaptured() -> Input.MouseMode {
+        .captured
+    }
+
+    @Signal var keyChanged: SignalWithArguments<Key>
 }
 
 // MARK: - Tests
@@ -137,5 +166,41 @@ final class EnumRegistrationTests {
         }
 
         assertTrue(found, "Expected to find an exported 'mode' property on EnumRegistrationHost")
+    }
+
+    func testExportedEngineEnumRoundTripsThroughGodot() {
+        let host = EnumRegistrationHost()
+        defer { host.queueFree() }
+
+        host.set(property: "key", value: Variant(Key.escape.rawValue))
+        assertEqual(host.key, .escape)
+        assertEqual(host.get(property: "key").flatMap { Int64($0) }, Key.escape.rawValue)
+    }
+
+    func testCallableTakesEngineEnumArgument() {
+        let host = EnumRegistrationHost()
+        defer { host.queueFree() }
+
+        _ = host.call(method: "pressKey", Variant(Key.enter.rawValue))
+        assertEqual(host.lastKeyPressed, .enter)
+    }
+
+    func testCallableReturnsEngineEnums() {
+        let host = EnumRegistrationHost()
+        defer { host.queueFree() }
+
+        assertEqual(Int64(host.call(method: "echoKey", Variant(Key.tab.rawValue))), Key.tab.rawValue)
+        assertEqual(Int64(host.call(method: "okError")), GodotError.ok.rawValue)
+        assertEqual(Int64(host.call(method: "mouseCaptured")), Input.MouseMode.captured.rawValue)
+    }
+
+    func testSignalCarriesEngineEnum() {
+        let host = EnumRegistrationHost()
+        defer { host.queueFree() }
+
+        var received: Key? = nil
+        host.keyChanged.connect { received = $0 }
+        host.keyChanged.emit(.space)
+        assertEqual(received, .space)
     }
 }
