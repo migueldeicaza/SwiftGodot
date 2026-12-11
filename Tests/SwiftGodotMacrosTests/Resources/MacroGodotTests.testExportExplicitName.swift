@@ -45,8 +45,8 @@ class TestClass: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_original_name",
-            setterName: "set_original_name",
+            getterName: "swift_get_original_name",
+            setterName: "swift_set_original_name",
             getterFunction: TestClass._mproxy_get_originalName,
             setterFunction: TestClass._mproxy_set_originalName
         )

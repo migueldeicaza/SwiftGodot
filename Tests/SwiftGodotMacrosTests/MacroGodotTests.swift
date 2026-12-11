@@ -480,13 +480,13 @@ final class MacroGodotTests: MacroGodotTestCase {
                 @Export
                 var foo: Int = 0
             
-                @Callable func get_foo() -> MyThing? {
+                @Callable func swift_get_foo() -> MyThing? {
                     return nil
                 }
             }
             """,
             diagnostics: [
-                .init(message: "Same name `get_foo` for two different declarations. GDScript doesn't support it.", line: 1, column: 1)
+                .init(message: "Same name `swift_get_foo` for two different declarations. GDScript doesn't support it.", line: 1, column: 1)
             ]
         )
     }

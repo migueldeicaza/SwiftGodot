@@ -41,8 +41,8 @@ class SomeNode: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_some_array",
-            setterName: "set_some_array",
+            getterName: "swift_get_some_array",
+            setterName: "swift_set_some_array",
             getterFunction: SomeNode._mproxy_get_someArray,
             setterFunction: SomeNode._mproxy_set_someArray
         )

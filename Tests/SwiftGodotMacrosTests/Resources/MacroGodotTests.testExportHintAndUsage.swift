@@ -45,8 +45,8 @@ class Hi: Node {
                 userHintStr: nil,
                 userUsage: .editor
             ),
-            getterName: "get_amount",
-            setterName: "set_amount",
+            getterName: "swift_get_amount",
+            setterName: "swift_set_amount",
             getterFunction: Hi._mproxy_get_amount,
             setterFunction: Hi._mproxy_set_amount
         )

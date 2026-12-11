@@ -45,8 +45,8 @@ class Hi: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_good_name",
-            setterName: "set_good_name",
+            getterName: "swift_get_good_name",
+            setterName: "swift_set_good_name",
             getterFunction: Hi._mproxy_get_goodName,
             setterFunction: Hi._mproxy_set_goodName
         )
