@@ -195,6 +195,8 @@ if availableClassFilterProvided {
 private var structTypes: Set<String> = [
     "const void*",
     "AudioFrame*",
+    "const AudioFrame*",
+    "const int32_t*",
     "Float",
     "Int",
     "float",

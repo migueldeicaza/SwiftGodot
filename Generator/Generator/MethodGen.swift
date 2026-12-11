@@ -436,7 +436,7 @@ func generateMethod(_ p: Printer, method: MethodDefinition, className: String, c
         .filter { arg in arg.type.contains("*") }
         .contains { arg in
             switch arg.type {
-            case "const void*", "AudioFrame*":
+            case "const void*", "AudioFrame*", "const AudioFrame*", "const int32_t*":
                 // supported
                 return false
             default:
