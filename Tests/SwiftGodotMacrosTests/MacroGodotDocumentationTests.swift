@@ -145,9 +145,18 @@ final class MacroGodotDocumentationTests: MacroGodotTestCase {
             [codeblock]
             let x = [1]
             [/codeblock]
-            [b]Note:[/b] Be careful.
-            [b]Warning:[/b] Really careful.
+            [note]Be careful.[/note]
+            [warning]Really careful.[/warning]
             """)
+    }
+
+    func testCallouts() {
+        XCTAssertEqual(bbcode("- Important: Read this."), "[important]Read this.[/important]")
+        XCTAssertEqual(bbcode("> Tip: Try `this`."), "[tip]Try [code]this[/code].[/tip]")
+        XCTAssertEqual(bbcode("- note: Lowercase keyword."), "[note]Lowercase keyword.[/note]")
+        // Callouts without a Godot admonition tag stay bold.
+        XCTAssertEqual(bbcode("- Precondition: `x` > 0."), "[b]Precondition:[/b] [code]x[/code] > 0.")
+        XCTAssertEqual(bbcode("- See Also: Other things."), "[b]See Also:[/b] Other things.")
     }
 
     func testParametersReturnsAndThrows() {
