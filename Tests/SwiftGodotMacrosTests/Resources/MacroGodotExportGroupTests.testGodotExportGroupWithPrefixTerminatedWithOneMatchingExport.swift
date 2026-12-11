@@ -68,8 +68,8 @@ public class Issue353: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get__prefixed_bool",
-            setterName: "set__prefixed_bool",
+            getterName: "swift_get__prefixed_bool",
+            setterName: "swift_set__prefixed_bool",
             getterFunction: Issue353._mproxy_get_prefix1_prefixed_bool,
             setterFunction: Issue353._mproxy_set_prefix1_prefixed_bool
         )
@@ -82,8 +82,8 @@ public class Issue353: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_non_prefixed_bool",
-            setterName: "set_non_prefixed_bool",
+            getterName: "swift_get_non_prefixed_bool",
+            setterName: "swift_set_non_prefixed_bool",
             getterFunction: Issue353._mproxy_get_non_prefixed_bool,
             setterFunction: Issue353._mproxy_set_non_prefixed_bool
         )

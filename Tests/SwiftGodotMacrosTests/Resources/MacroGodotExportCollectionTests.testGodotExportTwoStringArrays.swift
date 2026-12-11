@@ -68,8 +68,8 @@ class ArrayTest: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_first_names",
-            setterName: "set_first_names",
+            getterName: "swift_get_first_names",
+            setterName: "swift_set_first_names",
             getterFunction: ArrayTest._mproxy_get_firstNames,
             setterFunction: ArrayTest._mproxy_set_firstNames
         )
@@ -82,8 +82,8 @@ class ArrayTest: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_last_names",
-            setterName: "set_last_names",
+            getterName: "swift_get_last_names",
+            setterName: "swift_set_last_names",
             getterFunction: ArrayTest._mproxy_get_lastNames,
             setterFunction: ArrayTest._mproxy_set_lastNames
         )

@@ -22,27 +22,27 @@ class OtherThing: SwiftGodot.Node {
         return SwiftGodotRuntime._invokeGetter(object.foo)
     }
 
-    func get_foo() -> MyThing? {
+    func swift_get_foo() -> MyThing? {
         return nil
     }
 
-    static func _mproxy_get_foo(pInstance: UnsafeRawPointer?, arguments: borrowing SwiftGodotRuntime.Arguments) -> SwiftGodotRuntime.FastVariant? {
+    static func _mproxy_swift_get_foo(pInstance: UnsafeRawPointer?, arguments: borrowing SwiftGodotRuntime.Arguments) -> SwiftGodotRuntime.FastVariant? {
         guard let object = SwiftGodotRuntime._unwrap(self, pInstance: pInstance) else {
-            SwiftGodotRuntime.GD.printErr("Error calling `get_foo`: failed to unwrap instance \(String(describing: pInstance))")
+            SwiftGodotRuntime.GD.printErr("Error calling `swift_get_foo`: failed to unwrap instance \(String(describing: pInstance))")
             return nil
         }
-        return SwiftGodotRuntime._wrapCallableResult(object.get_foo())
+        return SwiftGodotRuntime._wrapCallableResult(object.swift_get_foo())
 
     }
-    static func _pproxy_get_foo(        
+    static func _pproxy_swift_get_foo(        
     _ pInstance: UnsafeMutableRawPointer?,
     _ rargs: SwiftGodotRuntime.RawArguments,
     _ returnValue: UnsafeMutableRawPointer?) {
         guard let object = SwiftGodotRuntime._unwrap(self, pInstance: pInstance) else {
-            SwiftGodotRuntime.GD.printErr("Error calling `get_foo`: failed to unwrap instance \(String(describing: pInstance))")
+            SwiftGodotRuntime.GD.printErr("Error calling `swift_get_foo`: failed to unwrap instance \(String(describing: pInstance))")
             return
         }
-        SwiftGodotRuntime.RawReturnWriter.writeResult(returnValue, object.get_foo()) 
+        SwiftGodotRuntime.RawReturnWriter.writeResult(returnValue, object.swift_get_foo()) 
 
     }
 }

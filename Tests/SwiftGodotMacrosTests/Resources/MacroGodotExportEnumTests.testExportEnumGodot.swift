@@ -73,8 +73,8 @@ class SomeNode: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_demo",
-            setterName: "set_demo",
+            getterName: "swift_get_demo",
+            setterName: "swift_set_demo",
             getterFunction: SomeNode._mproxy_get_demo,
             setterFunction: SomeNode._mproxy_set_demo
         )
@@ -87,8 +87,8 @@ class SomeNode: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_demo64",
-            setterName: "set_demo64",
+            getterName: "swift_get_demo64",
+            setterName: "swift_set_demo64",
             getterFunction: SomeNode._mproxy_get_demo64,
             setterFunction: SomeNode._mproxy_set_demo64
         )

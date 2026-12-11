@@ -350,8 +350,13 @@ class GodotMacroProcessor {
             // For the case where there is no setter, set the proxySetterName to the empty string
             let proxySetterName = needsSetter ? "_mproxy_set_\(varNameWithPrefix)" : ""
             let proxyGetterName = "_mproxy_get_\(varNameWithPrefix)"
-            let setterName = "set_\(varNameWithoutPrefix.camelCaseToSnakeCase())"
-            let getterName = "get_\(varNameWithoutPrefix.camelCaseToSnakeCase())"
+            // The accessors carry a `swift_` prefix so they can't share the name of an inherited engine method.
+            // Example: `@Export var name` on a Resource would otherwise register `get_name`/`set_name`, which Godot 4.8
+            // rejects as shadowing.
+            // `swift_` was chosen over something simpler like `_` because Godot themselves could (and have) reasonably use that themselves
+            // and I felt it removes any ambiguity as to what the symbol means if the name is ever seen.
+            let setterName = "swift_set_\(varNameWithoutPrefix.camelCaseToSnakeCase())"
+            let getterName = "swift_get_\(varNameWithoutPrefix.camelCaseToSnakeCase())"
             
             // Do not throw for read-only properties anymore; allow registration to proceed.
             // Keep building the args list as before.

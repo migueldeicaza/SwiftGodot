@@ -41,8 +41,8 @@ class SomeNode: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_greetings",
-            setterName: "set_greetings",
+            getterName: "swift_get_greetings",
+            setterName: "swift_set_greetings",
             getterFunction: SomeNode._mproxy_get_greetings,
             setterFunction: SomeNode._mproxy_set_greetings
         )
