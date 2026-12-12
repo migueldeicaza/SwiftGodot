@@ -196,8 +196,8 @@ class Garage: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_name",
-            setterName: "set_name",
+            getterName: "swift_get_name",
+            setterName: "swift_set_name",
             getterFunction: Garage._mproxy_get_name,
             setterFunction: Garage._mproxy_set_name
         )
@@ -210,8 +210,8 @@ class Garage: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_rating",
-            setterName: "set_rating",
+            getterName: "swift_get_rating",
+            setterName: "swift_set_rating",
             getterFunction: Garage._mproxy_get_rating,
             setterFunction: Garage._mproxy_set_rating
         )
@@ -225,8 +225,8 @@ class Garage: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_reviews",
-            setterName: "set_reviews",
+            getterName: "swift_get_reviews",
+            setterName: "swift_set_reviews",
             getterFunction: Garage._mproxy_get_reviews,
             setterFunction: Garage._mproxy_set_reviews
         )
@@ -239,8 +239,8 @@ class Garage: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_check_ins",
-            setterName: "set_check_ins",
+            getterName: "swift_get_check_ins",
+            setterName: "swift_set_check_ins",
             getterFunction: Garage._mproxy_get_checkIns,
             setterFunction: Garage._mproxy_set_checkIns
         )
@@ -253,8 +253,8 @@ class Garage: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_address",
-            setterName: "set_address",
+            getterName: "swift_get_address",
+            setterName: "swift_set_address",
             getterFunction: Garage._mproxy_get_address,
             setterFunction: Garage._mproxy_set_address
         )
@@ -268,8 +268,8 @@ class Garage: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_days_of_operation",
-            setterName: "set_days_of_operation",
+            getterName: "swift_get_days_of_operation",
+            setterName: "swift_set_days_of_operation",
             getterFunction: Garage._mproxy_get_daysOfOperation,
             setterFunction: Garage._mproxy_set_daysOfOperation
         )
@@ -282,8 +282,8 @@ class Garage: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_hours",
-            setterName: "set_hours",
+            getterName: "swift_get_hours",
+            setterName: "swift_set_hours",
             getterFunction: Garage._mproxy_get_hours,
             setterFunction: Garage._mproxy_set_hours
         )
@@ -296,8 +296,8 @@ class Garage: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_insurance_providers_accepted",
-            setterName: "set_insurance_providers_accepted",
+            getterName: "swift_get_insurance_providers_accepted",
+            setterName: "swift_set_insurance_providers_accepted",
             getterFunction: Garage._mproxy_get_insuranceProvidersAccepted,
             setterFunction: Garage._mproxy_set_insuranceProvidersAccepted
         )

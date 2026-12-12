@@ -50,8 +50,8 @@ class Player: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_state",
-            setterName: "set_state",
+            getterName: "swift_get_state",
+            setterName: "swift_set_state",
             getterFunction: Player._mproxy_get_state,
             setterFunction: Player._mproxy_set_state
         )

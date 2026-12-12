@@ -46,8 +46,8 @@ class Garage: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_bar",
-            setterName: "set_bar",
+            getterName: "swift_get_bar",
+            setterName: "swift_set_bar",
             getterFunction: Garage._mproxy_get_bar,
             setterFunction: Garage._mproxy_set_bar
         )

@@ -73,7 +73,7 @@ final class MarshalTests {
     public func testExportedClosure() {
         let node = TestNode()
         
-        guard let callable = node.call(method: "get_closure").map({ Callable.fromVariant($0) }) as? Callable else {
+        guard let callable = node.call(method: "swift_get_closure").map({ Callable.fromVariant($0) }) as? Callable else {
             fail()
             return
         }
@@ -85,7 +85,7 @@ final class MarshalTests {
         
         assertEqual(6, result)
 
-        _ = node.call(method: "set_closure", Callable { arguments in
+        _ = node.call(method: "swift_set_closure", Callable { arguments in
             do {
                 var value = try arguments.argument(ofType: Int.self, at: 0)
                 value *= try arguments.argument(ofType: Int.self, at: 1)
@@ -105,7 +105,7 @@ final class MarshalTests {
         let node = NodeUsingSwiftDate()
         let date = Date.now
         
-        _ = node.call(method: "set_date", (date.timeIntervalSince1970 + 1).toVariant())
+        _ = node.call(method: "swift_set_date", (date.timeIntervalSince1970 + 1).toVariant())
         
         assertEqual(node.date, Date(timeIntervalSince1970: date.timeIntervalSince1970 + 1))
 
@@ -240,11 +240,11 @@ final class MarshalTests {
         assertEqual(collection[0], 40.0)
         assertEqual(collection[1], 80.0)
         
-        _ = testNode.call(method: "set_swift_array", TypedArray<Int>([9, 4, 8]).toVariant())
+        _ = testNode.call(method: "swift_set_swift_array", TypedArray<Int>([9, 4, 8]).toVariant())
         
         assertEqual([9, 4, 8], testNode.swiftArray)
         
-        _ = testNode.call(method: "set_swift_array", [12, 1, 9].toVariant())
+        _ = testNode.call(method: "swift_set_swift_array", [12, 1, 9].toVariant())
 
         assertEqual([12, 1, 9], testNode.swiftArray)
 
