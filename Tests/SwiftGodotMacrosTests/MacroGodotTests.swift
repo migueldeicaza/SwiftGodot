@@ -546,6 +546,51 @@ final class MacroGodotTests: MacroGodotTestCase {
         )
     }
     
+    func testExportGodotAccessors() {
+        assertExpansion(
+            of: """
+            @Godot class TestClass: Node {
+                @Export(accessors: .godot)
+                var runChance: Double = 0.5
+            }
+            """
+        )
+    }
+
+    func testExportGodotAccessorsWithExplicitName() {
+        assertExpansion(
+            of: """
+            @Godot class TestClass: Node {
+                @Export(.nodeType, "Camera3D", explicitName: "camera_3d", accessors: .godot)
+                var camera3D: Node? = nil
+            }
+            """
+        )
+    }
+
+    func testExportNamedAccessors() {
+        assertExpansion(
+            of: """
+            @Godot class TestClass: Node {
+                @Export(explicitName: "node", accessors: .named(getter: "get_node_param", setter: "set_node_param"))
+                var nodeParam: Node? = nil
+            }
+            """
+        )
+    }
+
+    func testExportInvalidAccessorsArgument() {
+        assertExpansion(
+            of: """
+            @Godot class TestClass: Node {
+                @Export(accessors: .plain)
+                var value: Int = 0
+            }
+            """,
+            diagnostics: [.init(message: "`accessors: .plain` is illegal. `.swift`, `.godot` or `.named(getter: \"…\", setter: \"…\")` with string literals expected.", line: 1, column: 1)]
+        )
+    }
+
     func testNoTypeAnnotationTrivia() {
         assertExpansion(
             of: """

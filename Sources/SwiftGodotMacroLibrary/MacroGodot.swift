@@ -355,8 +355,22 @@ class GodotMacroProcessor {
             // rejects as shadowing.
             // `swift_` was chosen over something simpler like `_` because Godot themselves could (and have) reasonably use that themselves
             // and I felt it removes any ambiguity as to what the symbol means if the name is ever seen.
-            let setterName = "swift_set_\(varNameWithoutPrefix.camelCaseToSnakeCase())"
-            let getterName = "swift_get_\(varNameWithoutPrefix.camelCaseToSnakeCase())"
+            // In case you need to export the original accessor names, such as providing an API to GDScript or if you want to specify the accessors
+            // you can use `@Export(accessors:)` `.godot` gives plain `get_`/`set_` names. `.named` allows you to specify exactly what you want.
+            let setterName: String
+            let getterName: String
+            switch try exportAttribute.exportAccessors {
+            case .swift:
+                setterName = "swift_set_\(varNameWithoutPrefix.camelCaseToSnakeCase())"
+                getterName = "swift_get_\(varNameWithoutPrefix.camelCaseToSnakeCase())"
+            case .godot:
+                let accessorBase = try exportAttribute.explicitNameArgument ?? varNameWithoutPrefix.camelCaseToSnakeCase()
+                setterName = "set_\(accessorBase)"
+                getterName = "get_\(accessorBase)"
+            case .named(let getter, let setter):
+                setterName = setter
+                getterName = getter
+            }
             
             // Do not throw for read-only properties anymore; allow registration to proceed.
             // Keep building the args list as before.
