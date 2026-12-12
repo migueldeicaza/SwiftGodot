@@ -216,6 +216,7 @@ func extension_initialize(userData: UnsafeMutableRawPointer?, l: GDExtensionInit
     // not whichever extension happened to load first into this runtime.
     if let userData {
         extensionInterface.setLibrary(userData)
+        registrationLevels[OpaquePointer(userData)] = level
     }
     setCanDeferRelease(true)
     if level == .scene {
@@ -258,9 +259,17 @@ func extension_deinitialize(userData: UnsafeMutableRawPointer?, l: GDExtensionIn
             // dereferences it as the `GDExtension` that owns the class.
             extensionInterface.setLibrary(userData)
             callback(level)
+            if Engine.getMainLoop() == nil {
+                // When shutting down the callback can drop the last references to objects of this level's classes, and
+                // their releases are queued. Release them while the classes are still registered. Releasing an
+                // object whose class is already unregistered fails ("Cannot get class").
+                releasePendingObjects()
+            }
+            unregisterRemainingClasses(library: userData, level: level)
             if level == .core {
                 // Last one, remove
                 extensionDeInitCallbacks.removeValue(forKey: key)
+                registrationLevels.removeValue(forKey: key)
 
                 // This extension's `GDExtension` object is freed as soon as we return, so the token must
                 // not outlive it. Any other extension still loaded in this runtime is a valid one to fall

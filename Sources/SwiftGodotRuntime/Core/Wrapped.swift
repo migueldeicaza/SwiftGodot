@@ -810,7 +810,13 @@ func register<T: Object>(type name: StringName, parent: StringName, type: T.Type
     let retained = Unmanaged<AnyObject>.passRetained(type as AnyObject)
     info.class_userdata = retained.toOpaque()
     
-    gi.classdb_register_extension_class(extensionInterface.getLibrary(), &nameContent, &parent.content, &info)
+    let library = extensionInterface.getLibrary()
+    gi.classdb_register_extension_class(library, &nameContent, &parent.content, &info)
+    registeredClasses.append(RegisteredClass(
+        name: name.description,
+        library: library,
+        level: registrationLevels[OpaquePointer(library)] ?? .core
+    ))
     EditorInterop.loadClassDocumentation(name: name.description, type: type)
     if var extensionInterface {
         if extensionInterface.classDBReady {
@@ -1017,12 +1023,50 @@ public func _registerEnumIfPossible<T>(_ type: T.Type) {
 }
 
 public func unregister<T: Object>(type: T.Type) {
-    let typeStr = String (describing: type)
+    unregisterClass(named: String(describing: type))
+}
+
+private func unregisterClass(named typeStr: String) {
     let name = StringName (typeStr)
     pd ("Unregistering \(typeStr)")
+    registeredClasses.removeAll { $0.name == typeStr }
     EditorInterop.forgetClassDocumentation(name: typeStr)
     withUnsafePointer (to: &name.content) { namePtr in
         gi.classdb_unregister_extension_class(extensionInterface.getLibrary(), namePtr)
+    }
+}
+
+/// A class registered through `register(type:)`
+private struct RegisteredClass {
+    let name: String
+    /// The token of the extension that registered it.
+    let library: UnsafeMutableRawPointer
+    /// The initialization level the extension was at when it registered the class.
+    let level: ExtensionInitializationLevel
+}
+
+/// Classes registered through `register(type:)`, oldest first. Godot requires that subclasses
+/// be unregistered before their parents, so keeping this in order allows us to fullfil that contract.
+private var registeredClasses: [RegisteredClass] = []
+
+/// The most recently reached initialization level for each extension. Keyed by its library token.
+/// A class registered after initialization belongs to the last level reached.
+var registrationLevels: [OpaquePointer: ExtensionInitializationLevel] = [:]
+
+/// Unregisters extension's remaining class registrations from `level` or above
+///
+/// Extensions that call `register(type:)` manually (not using our macro) rarely unregister their classes, and Godot 4.8
+/// warns at exit about every class still registered. The `#initSwiftExtension` macro's hook has
+/// unregistered its classes by the time this runs, so we expect the only remaining classes at this point are those
+/// that were manually registered. If the extension doesn't use the macro at all of course, that may be all of them!
+///
+/// - Parameters:
+///   - library: The token of the extension being deinitialized.
+///   - level: The level being deinitialized.
+func unregisterRemainingClasses(library: UnsafeMutableRawPointer, level: ExtensionInitializationLevel) {
+    let remaining = registeredClasses.filter { $0.library == library && $0.level.rawValue >= level.rawValue }
+    for registered in remaining.reversed() {
+        unregisterClass(named: registered.name)
     }
 }
 
