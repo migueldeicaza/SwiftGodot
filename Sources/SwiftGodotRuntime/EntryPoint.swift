@@ -259,6 +259,12 @@ func extension_deinitialize(userData: UnsafeMutableRawPointer?, l: GDExtensionIn
             // dereferences it as the `GDExtension` that owns the class.
             extensionInterface.setLibrary(userData)
             callback(level)
+            if Engine.getMainLoop() == nil {
+                // When shutting down the callback can drop the last references to objects of this level's classes, and
+                // their releases are queued. Release them while the classes are still registered. Releasing an
+                // object whose class is already unregistered fails ("Cannot get class").
+                releasePendingObjects()
+            }
             unregisterRemainingClasses(library: userData, level: level)
             if level == .core {
                 // Last one, remove
