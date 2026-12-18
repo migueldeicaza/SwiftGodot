@@ -196,3 +196,84 @@ final class DuplicateClassRegistrationTests {
         assertTrue(registeredUserType(named: "DuplicateClassTestNode") === DuplicateClassTestNode.self)
     }
 }
+
+@Godot
+private final class MethodLifetimeProbe: Object {}
+
+@Godot
+private final class OtherMethodLifetimeProbe: Object {}
+
+private final class MethodCapture {
+    var calls = 0
+}
+
+@SwiftGodotTestSuite
+final class MethodRegistrationTests {
+    private func checkLifetime(_ install: (StringName, MethodCapture) -> Void) {
+        let name: StringName = "MethodLifetimeProbe"
+        // Register the same type twice, with a fresh capture each time.
+        for _ in 0..<2 {
+            register(type: MethodLifetimeProbe.self)
+            weak var observed: MethodCapture?
+            do {
+                let capture = MethodCapture()
+                observed = capture
+                install(name, capture)
+            }
+
+            // Unregistering a different class must leave this method callable.
+            register(type: OtherMethodLifetimeProbe.self)
+            unregister(type: OtherMethodLifetimeProbe.self)
+            guard observed != nil else {
+                fail("Released a method capture while its owner was still registered")
+                unregister(type: MethodLifetimeProbe.self)
+                return
+            }
+
+            let object = MethodLifetimeProbe()
+            _ = object.call(method: "probe")
+            object.free()
+            assertNil(object.handle)
+            assertEqual(observed?.calls, 1)
+
+            unregister(type: MethodLifetimeProbe.self)
+            assertFalse(ClassDB.classExists(class: name))
+            assertNil(observed, "Method capture outlived its class registration")
+        }
+    }
+
+    public func testClassInfoMethodLifetime() {
+        checkLifetime { name, capture in
+            ClassInfo<MethodLifetimeProbe>(name: name).registerMethod(
+                name: "probe", flags: .default, returnValue: nil, arguments: []
+            ) { _ in
+                { _ in
+                    capture.calls += 1
+                    return nil
+                }
+            }
+        }
+    }
+
+    public func testBridgedMethodLifetime() {
+        checkLifetime { name, capture in
+            _registerMethod(className: name, name: "probe", flags: .default, returnValue: nil, arguments: []) { _, _ in
+                capture.calls += 1
+                return nil
+            }
+        }
+    }
+
+    public func testBridgedMethodLifetimeWithPtrcall() {
+        checkLifetime { name, capture in
+            _registerMethod(
+                className: name, name: "probe", flags: .default, returnValue: nil, arguments: [],
+                function: { _, _ in
+                    capture.calls += 1
+                    return nil
+                },
+                ptrFunction: { _, _, _, _ in }
+            )
+        }
+    }
+}

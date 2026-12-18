@@ -132,9 +132,8 @@ public func _registerMethod(
         retInfo = returnValue.makeNativeStruct()
     }
 
-    // TODO: leaks, never deallocated
-    let userdata = UnsafeMutablePointer<BridgedFunctionInfo>.allocate(capacity: 1)
-    userdata.initialize(to: .init(function: function, returnedType: returnValue?.propertyType))
+    let owner = MethodOwner(library: extensionInterface.getLibrary(), className: className.content)
+    let userdata = owner.store(BridgedFunctionInfo(function: function, returnedType: returnValue?.propertyType))
 
     withDefaultArgumentPointers(defaultArguments) { defaultArgsPtr, defaultArgsCount in
     withUnsafeMutablePointer(to: &name.content) { namePtr in
@@ -154,7 +153,7 @@ public func _registerMethod(
             default_argument_count: defaultArgsCount,
             default_arguments: defaultArgsPtr) // GDExtensionVariantPtr)
             withUnsafePointer(to: &className.content) { namePtr in
-                gi.classdb_register_extension_class_method (extensionInterface.getLibrary(), namePtr, &info)
+                gi.classdb_register_extension_class_method (owner.library, namePtr, &info)
             }
         }
     }
@@ -186,9 +185,8 @@ public func _registerMethod(
     if let returnValue {
         retInfo = returnValue.makeNativeStruct()
     }
-    // TODO: leaks, never deallocated
-    let userdata = UnsafeMutablePointer<BridgedFunctionInfo>.allocate(capacity: 1)
-    userdata.initialize(to: .init(function: function, returnedType: returnValue?.propertyType))
+    let owner = MethodOwner(library: extensionInterface.getLibrary(), className: className.content)
+    let userdata = owner.store(BridgedFunctionInfo(function: function, returnedType: returnValue?.propertyType))
 
     withDefaultArgumentPointers(defaultArguments) { defaultArgsPtr, defaultArgsCount in
     withUnsafeMutablePointer(to: &name.content) { namePtr in
@@ -208,7 +206,7 @@ public func _registerMethod(
             default_argument_count: defaultArgsCount,
             default_arguments: defaultArgsPtr) // GDExtensionVariantPtr)
             withUnsafePointer(to: &className.content) { namePtr in
-                gi.classdb_register_extension_class_method (extensionInterface.getLibrary(), namePtr, &info)
+                gi.classdb_register_extension_class_method (owner.library, namePtr, &info)
             }
         }
     }

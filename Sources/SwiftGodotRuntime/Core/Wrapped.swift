@@ -1021,8 +1021,13 @@ public func unregister<T: Object>(type: T.Type) {
     let name = StringName (typeStr)
     pd ("Unregistering \(typeStr)")
     EditorInterop.forgetClassDocumentation(name: typeStr)
-    withUnsafePointer (to: &name.content) { namePtr in
-        gi.classdb_unregister_extension_class(extensionInterface.getLibrary(), namePtr)
+    let library = extensionInterface.getLibrary()
+    // Godot can refuse removal while subclasses are registered. Confirm the tag
+    // disappeared without relying on the ClassDB singleton during shutdown.
+    let wasRegistered = gi.classdb_get_class_tag(&name.content) != nil
+    gi.classdb_unregister_extension_class(library, &name.content)
+    if wasRegistered && gi.classdb_get_class_tag(&name.content) == nil {
+        MethodOwner(library: library, className: name.content).releaseMethods()
     }
 }
 
