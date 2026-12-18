@@ -59,6 +59,12 @@ The check then unloads A and B. Both classes must be absent from ClassDB.
 The log must contain `LIFECYCLE_UNLOAD_OK`.
 The runner also rejects any native ObjectDB leak warning from this check.
 
+Extension B calls Swift's `free()` on a plain `LifecycleFreedObject`. The
+instance ID must become invalid. At shutdown the runner checks Godot's
+verbose log for an orphaned `LifecycleFreedObject` class name. This catches
+an extra native name reference even when the object itself was destroyed.
+The name is unique to this probe so unrelated engine names cannot fail it.
+
 The defaults check permits one cached default reference left at process exit.
 Godot releases its cached default after it deletes MessageQueue. The shutdown
 guard skips the wrapper's late native release so it cannot queue work on the
