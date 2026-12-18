@@ -111,7 +111,7 @@ def run_scenario(args, scenario, binaries):
         if scenario == "defaults":
             command += ["--editor", "--import"]
         else:
-            command += ["--script", "res://check.gd"]
+            command += ["--verbose", "--script", "res://check.gd"]
         environment = os.environ.copy()
         # Use the copied libraries when a loader uses a search path.
         for key in ("DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH", "PATH"):
@@ -141,6 +141,9 @@ def run_scenario(args, scenario, binaries):
                                         "resources still in use at exit" in line.lower()))
                 if not expected_leak_error:
                     unrelated_failure = True
+        if (scenario == "unload" and not args.expect_unload_leak and
+                "Orphan StringName: LifecycleFreedObject " in output):
+            unrelated_failure = True
         exit_instance_leaks = sum(int(count) for count in re.findall(
             r"(\d+) ObjectDB instances? (?:was|were) leaked at exit", output))
         if scenario == "unload" and not args.expect_unload_leak and exit_instance_leaks:
