@@ -611,7 +611,9 @@ public extension BinaryInteger where Self: _GodotBridgeableBuiltin {
 extension Bool: _GodotBridgeableBuiltin {
     @inline(__always)
     public static func _fromRawArgument(_ ptr: UnsafeRawPointer) throws(ArgumentAccessError) -> Self {
-        ptr.assumingMemoryBound(to: Int.self).pointee != 0
+        // Godot encodes `bool` as a single byte in ptrcalls (`PtrToArg<bool>` goes through `uint8_t`);
+        // reading a full `Int` picks up whatever happens to follow it.
+        ptr.assumingMemoryBound(to: GDExtensionBool.self).pointee != 0
     }
 
     /// Internal API.
