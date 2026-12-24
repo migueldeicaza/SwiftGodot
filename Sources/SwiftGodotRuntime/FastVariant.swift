@@ -37,10 +37,14 @@ public struct VariantContent: Equatable {
         .init(w0: 0, w1: 0, w2: 0)
     }
     
+    /// Whether this is a Godot Nil. The type tag alone is used to decide (the Variant's first 32 bits).
+    ///
+    /// Godot sets only the tag of a Nil Variant and leaves its other bytes uninitialized, so comparing
+    /// the whole content against ``zero`` gets the wrong result.
     @inline(__always)
     @inlinable
-    var isZero: Bool {
-        self == Self.zero
+    var isNil: Bool {
+        UInt32(truncatingIfNeeded: w0) == 0
     }
 }
 
@@ -79,7 +83,7 @@ public struct FastVariant: ~Copyable {
     @inline(__always)
     @usableFromInline
     init?(takingOver content: VariantContent) {
-        guard !content.isZero else {
+        guard !content.isNil else {
             return nil
         }
         
@@ -104,7 +108,7 @@ public struct FastVariant: ~Copyable {
     @inline(__always)
     @usableFromInline
     init?(copying copiedContent: VariantContent) {
-        guard !copiedContent.isZero else {
+        guard !copiedContent.isNil else {
             return nil
         }
         
@@ -113,7 +117,7 @@ public struct FastVariant: ~Copyable {
             gi.variant_new_copy(&content, pCopiedContent)
         }
         
-        guard !content.isZero else {
+        guard !content.isNil else {
             return nil
         }
         
@@ -135,7 +139,7 @@ public struct FastVariant: ~Copyable {
     @inline(__always)
     @usableFromInline
     init?(unsafelyBorrowing borrowedContent: VariantContent) {
-        guard !borrowedContent.isZero else {
+        guard !borrowedContent.isNil else {
             return nil
         }
                 
@@ -170,7 +174,7 @@ public struct FastVariant: ~Copyable {
         
     deinit {
         var content = content
-        if content.isZero {
+        if content.isNil {
             // Was consumed, or cleaned-up explicitly
             return
         }
