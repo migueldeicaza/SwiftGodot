@@ -50,7 +50,7 @@ public final class Variant: Hashable, Equatable, CustomDebugStringConvertible, _
     
     /// Initializes from the raw contents of another Variant, this will make a copy of the variant contents
     public init?(copying otherContent: ContentType) {
-        if otherContent == Variant.zero { return nil }
+        if otherContent.isNil { return nil }
         
         withUnsafePointer(to: otherContent) { src in
             gi.variant_new_copy(&content, src)
@@ -77,7 +77,7 @@ public final class Variant: Hashable, Equatable, CustomDebugStringConvertible, _
 
     /// Initialize with existing `ContentType` assuming this ``Variant`` owns it since now. Fails if `content` represents Godot Nil.
     @_spi(SwiftGodotRuntimePrivate) public init?(takingOver otherContent: ContentType) {
-        if otherContent == Variant.zero { return nil }
+        if otherContent.isNil { return nil }
         
         content = otherContent
 
@@ -105,7 +105,7 @@ public final class Variant: Hashable, Equatable, CustomDebugStringConvertible, _
     }
 
     deinit {
-        if content.isZero {
+        if content.isNil {
             return
         }
         if !extensionInterface.variantShouldDeinit(variant: self, content: &content) { return }
@@ -455,7 +455,7 @@ public final class Variant: Hashable, Equatable, CustomDebugStringConvertible, _
 
             gi.variant_get(&content, &copyIndex.content, &newContent, &valid)
             if valid != 0 {
-                if newContent == Variant.zero {
+                if newContent.isNil {
                     return nil
                 }
                 return Variant(takingOver: newContent)
