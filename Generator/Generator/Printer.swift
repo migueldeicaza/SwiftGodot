@@ -39,7 +39,7 @@ class Printer {
         #if canImport(Darwin)
         import Darwin
         #elseif os(Windows)
-        import ucrt
+        import CRT
         import WinSDK
         #elseif canImport(Android)
         import Android
