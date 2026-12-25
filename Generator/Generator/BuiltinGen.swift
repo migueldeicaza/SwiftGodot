@@ -111,7 +111,7 @@ func generateBuiltinCtors (_ p: Printer,
         var visibility = "public"
         
         let ptrName = "constructor\(m.index)"
-        gip.staticProperty(isStored: true, name: ptrName, type: "GDExtensionPtrConstructor") {
+        gip.staticProperty(visibility: godotInterfaceVisibility(typeGodotInterfaceName, ptrName), isStored: true, name: ptrName, type: "GDExtensionPtrConstructor") {
             gip("gi.variant_get_ptr_constructor(\(typeEnum), \(m.index))!")
         }
             
@@ -465,7 +465,7 @@ func generateBuiltinOperators (_ p: Printer,
             guard let (operatorCode, swiftOperator) = infixOperatorMap (op.name) else {
                 continue
             }
-            gip.staticProperty(isStored: true, name: ptrName, type: "GDExtensionPtrOperatorEvaluator") {
+            gip.staticProperty(visibility: godotInterfaceVisibility(typeGodotInterfaceName, ptrName), isStored: true, name: ptrName, type: "GDExtensionPtrOperatorEvaluator") {
                 let rightTypeCode = builtinTypecode(right)
                 let leftTypeCode = builtinTypecode(godotTypeName)
                 gip("return gi.variant_get_ptr_operator_evaluator(\(operatorCode), \(leftTypeCode), \(rightTypeCode))!")
@@ -584,7 +584,7 @@ func generateBuiltinMethods (_ p: Printer,
     
         let ptrName = "method_\(m.name)"
         
-        gip.staticProperty(visibility: "internal", isStored: true, name: ptrName, type: "GDExtensionPtrBuiltInMethod") {
+        gip.staticProperty(visibility: godotInterfaceVisibility(typeGodotInterfaceName, ptrName), isStored: true, name: ptrName, type: "GDExtensionPtrBuiltInMethod") {
             gip("var name = FastStringName(\"\(m.name)\")")
             gip("return gi.variant_get_ptr_builtin_method(\(typeEnum), &name.content, \(m.hash))!")
         }
@@ -645,13 +645,13 @@ func generateBuiltinMethods (_ p: Printer,
     }
     if bc.isKeyed {
         let variantType = builtinTypecode(bc.name)
-        gip.staticProperty(isStored: true, name: "keyed_getter", type: "GDExtensionPtrKeyedGetter") {
+        gip.staticProperty(visibility: godotInterfaceVisibility(typeGodotInterfaceName, "keyed_getter"), isStored: true, name: "keyed_getter", type: "GDExtensionPtrKeyedGetter") {
             gip("return gi.variant_get_ptr_keyed_getter (\(variantType))!")
         }
-        gip.staticProperty(isStored: true, name: "keyed_setter", type: "GDExtensionPtrKeyedSetter") {
+        gip.staticProperty(visibility: godotInterfaceVisibility(typeGodotInterfaceName, "keyed_setter"), isStored: true, name: "keyed_setter", type: "GDExtensionPtrKeyedSetter") {
             gip("return gi.variant_get_ptr_keyed_setter (\(variantType))!")
         }
-        gip.staticProperty(isStored: true, name: "keyed_checker", type: "GDExtensionPtrKeyedChecker") {
+        gip.staticProperty(visibility: godotInterfaceVisibility(typeGodotInterfaceName, "keyed_checker"), isStored: true, name: "keyed_checker", type: "GDExtensionPtrKeyedChecker") {
             gip("return gi.variant_get_ptr_keyed_checker (\(variantType))!")
         }
         p("""
@@ -685,10 +685,10 @@ func generateBuiltinMethods (_ p: Printer,
     if let returnType = bc.indexingReturnType, !bc.isKeyed, !bc.name.hasSuffix ("Array"), bc.name != "String" {
         let godotType = getGodotType (JGodotReturnValue (type: returnType, meta: nil))
         let variantType = builtinTypecode (bc.name)
-        gip.staticProperty(isStored: true, name: "indexed_getter", type: "GDExtensionPtrIndexedGetter") {
+        gip.staticProperty(visibility: godotInterfaceVisibility(typeGodotInterfaceName, "indexed_getter"), isStored: true, name: "indexed_getter", type: "GDExtensionPtrIndexedGetter") {
             gip("return gi.variant_get_ptr_indexed_getter (\(variantType))!")
         }
-        gip.staticProperty(isStored: true, name: "indexed_setter", type: "GDExtensionPtrIndexedSetter") {
+        gip.staticProperty(visibility: godotInterfaceVisibility(typeGodotInterfaceName, "indexed_setter"), isStored: true, name: "indexed_setter", type: "GDExtensionPtrIndexedSetter") {
             gip("return gi.variant_get_ptr_indexed_setter (\(variantType))!")
         }
         p("public subscript(index: Int64) -> \(godotType)") {
@@ -903,7 +903,7 @@ func generateBuiltinClasses (values: [JGodotBuiltinClass], outputDir: String?) a
             }
             if bc.hasDestructor {
                 gip("// MARK: - Destructor")
-                gip.staticProperty(isStored: true, name: "destructor", type: "GDExtensionPtrDestructor") {
+                gip.staticProperty(visibility: godotInterfaceVisibility(typeGodotInterfaceName, "destructor"), isStored: true, name: "destructor", type: "GDExtensionPtrDestructor") {
                     gip("return gi.variant_get_ptr_destructor(\(typeEnum))!")
                 }
                 
@@ -1005,11 +1005,11 @@ func generateBuiltinClasses (values: [JGodotBuiltinClass], outputDir: String?) a
             isContentRepresented = storedMembers == nil
             
             gip("// MARK: - Variant conversion")
-            gip.staticProperty(isStored: true, name: "variantFromSelf", type: "GDExtensionVariantFromTypeConstructorFunc") {
+            gip.staticProperty(visibility: godotInterfaceVisibility(typeGodotInterfaceName, "variantFromSelf"), isStored: true, name: "variantFromSelf", type: "GDExtensionVariantFromTypeConstructorFunc") {
                 gip("gi.get_variant_from_type_constructor(\(typeEnum))!")
             }
             
-            gip.staticProperty(isStored: true, name: "selfFromVariant", type: "GDExtensionTypeFromVariantConstructorFunc") {
+            gip.staticProperty(visibility: godotInterfaceVisibility(typeGodotInterfaceName, "selfFromVariant"), isStored: true, name: "selfFromVariant", type: "GDExtensionTypeFromVariantConstructorFunc") {
                 gip("gi.get_variant_to_type_constructor(\(typeEnum))!")
             }
             
@@ -1552,3 +1552,20 @@ private let customBuiltinConstructorImplementations: [ConstructorSignature: Stri
     self = Basis.nativeFromQuaternion(from)
     """,
 ]
+
+/// Members of the `GodotInterfaceFor*` tables that hand-written sources use from other files, by Godot type name.
+private let sharedGodotInterfaceMembers: [String: Set<String>] = [
+    "Array": ["selfFromVariant"],
+    "Dictionary": ["selfFromVariant", "keyed_checker", "keyed_getter", "keyed_setter", "method_erase"],
+    "String": ["selfFromVariant", "variantFromSelf", "destructor"],
+    "StringName": ["destructor"],
+]
+
+/// The visibility of a `GodotInterfaceFor*` member.
+///
+/// Debug builds export `internal` symbols too, and a Windows DLL can export at most 65,535, so members that only
+/// their own file uses are `fileprivate`.
+func godotInterfaceVisibility(_ interfaceName: String, _ member: String) -> String {
+    let typeName = String(interfaceName.dropFirst("GodotInterfaceFor".count))
+    return sharedGodotInterfaceMembers[typeName]?.contains(member) == true ? "internal" : "fileprivate"
+}

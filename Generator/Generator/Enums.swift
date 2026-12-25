@@ -146,7 +146,7 @@ func generateEnums (_ p: Printer, cdef: JClassInfo?, values: [JGodotGlobalEnumEl
             }
 
             let godotEnumName = cdef.map { "\($0.name).\(enumDef.name)" } ?? enumDef.name
-            p ("public static var _godotEnumName: String { \"\(godotEnumName)\" }")
+            p ("@_alwaysEmitIntoClient public static func _godotEnumName() -> String { \"\(godotEnumName)\" }")
         }
         if enumDef.name.starts (with: "Variant") {
             p.indent -= 1
