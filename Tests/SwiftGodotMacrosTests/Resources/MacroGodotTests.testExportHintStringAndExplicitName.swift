@@ -45,8 +45,8 @@ class Hi: Node {
                 userHintStr: "0,1",
                 userUsage: nil
             ),
-            getterName: "get_camera3_d_amount",
-            setterName: "set_camera3_d_amount",
+            getterName: "swift_get_camera3_d_amount",
+            setterName: "swift_set_camera3_d_amount",
             getterFunction: Hi._mproxy_get_camera3DAmount,
             setterFunction: Hi._mproxy_set_camera3DAmount
         )

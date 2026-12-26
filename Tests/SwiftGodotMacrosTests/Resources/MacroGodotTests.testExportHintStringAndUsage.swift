@@ -45,8 +45,8 @@ class Hi: Node {
                 userHintStr: "Do It,Add",
                 userUsage: .editor
             ),
-            getterName: "get_do_it_button",
-            setterName: "set_do_it_button",
+            getterName: "swift_get_do_it_button",
+            setterName: "swift_set_do_it_button",
             getterFunction: Hi._mproxy_get_doItButton,
             setterFunction: Hi._mproxy_set_doItButton
         )

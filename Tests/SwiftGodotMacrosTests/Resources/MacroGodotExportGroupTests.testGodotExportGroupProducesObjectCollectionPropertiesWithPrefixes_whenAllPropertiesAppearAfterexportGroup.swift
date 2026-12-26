@@ -64,8 +64,8 @@ class Car: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_makes",
-            setterName: "set_makes",
+            getterName: "swift_get_makes",
+            setterName: "swift_set_makes",
             getterFunction: Car._mproxy_get_makes,
             setterFunction: Car._mproxy_set_makes
         )
@@ -78,8 +78,8 @@ class Car: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_model",
-            setterName: "set_model",
+            getterName: "swift_get_model",
+            setterName: "swift_set_model",
             getterFunction: Car._mproxy_get_model,
             setterFunction: Car._mproxy_set_model
         )

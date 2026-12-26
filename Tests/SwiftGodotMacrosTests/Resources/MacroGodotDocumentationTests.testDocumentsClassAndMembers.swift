@@ -104,8 +104,8 @@ class Player: CharacterBody3D {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_speed",
-            setterName: "set_speed",
+            getterName: "swift_get_speed",
+            setterName: "swift_set_speed",
             getterFunction: Player._mproxy_get_speed,
             setterFunction: Player._mproxy_set_speed
         )
