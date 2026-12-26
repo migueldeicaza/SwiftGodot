@@ -1,7 +1,19 @@
 import SwiftGodot
 
+// Give the free() probe a distinct name so its references can be counted at exit.
+@Godot
+class LifecycleFreedObject: Object {}
+
 @Godot
 class LifecycleProbeB: Node {
+    @Callable
+    func freeObject() -> Int64 {
+        let object = LifecycleFreedObject()
+        let id = object.getInstanceId()
+        object.free()
+        return Int64(bitPattern: UInt64(id))
+    }
+
     @Callable
     func makeNativeResource() -> Int64 {
         let resource = Resource()
@@ -9,4 +21,4 @@ class LifecycleProbeB: Node {
     }
 }
 
-#initSwiftExtension(cdecl: "lifecycle_b_entry_point", types: [LifecycleProbeB.self])
+#initSwiftExtension(cdecl: "lifecycle_b_entry_point", types: [LifecycleFreedObject.self, LifecycleProbeB.self])

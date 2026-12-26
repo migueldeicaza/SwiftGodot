@@ -51,6 +51,8 @@ func run() -> void:
     if not check(probe != null, "create B probe"):
         quit(1)
         return
+    var freed_id: int = probe.call("freeObject")
+    check(freed_id != 0 and not is_instance_id_valid(freed_id), "Swift free() did not destroy the object")
     await check_resource(probe, "before_unload")
     check(GDExtensionManager.unload_extension(A) == GDExtensionManager.LOAD_STATUS_OK, "unload A")
     check(not ClassDB.class_exists("LifecycleNodeA"), "A class remains after unload")
