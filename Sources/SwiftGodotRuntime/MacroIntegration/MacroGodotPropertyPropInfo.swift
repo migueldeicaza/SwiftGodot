@@ -101,10 +101,11 @@ func makeArrayHint<Element>(_ type: Element.Type) -> String where Element: _Godo
     switch Element._variantType {
     case .object:
         let className = Element._className
-        if ClassDB.isParentClass(className, inherits: "Node") {
+        let engineClassName = (Element._NonOptionalType.self as? Object.Type)?.godotClassName ?? className
+        if ClassDB.isParentClass(engineClassName, inherits: "Node") {
             return "\(vt.rawValue)/\(PropertyHint.nodeType.rawValue):\(className)"
         }
-        if ClassDB.isParentClass(className, inherits: "Resource") {
+        if ClassDB.isParentClass(engineClassName, inherits: "Resource") {
             return "\(vt.rawValue)/\(PropertyHint.resourceType.rawValue):\(className)"
         }
         fallthrough
@@ -176,8 +177,7 @@ public func _propInfo<Root, T>(
     userHintStr: String? = nil,
     userUsage: PropertyUsageFlags? = nil
 ) -> PropInfo where T: Object {
-    let typeName = String(describing: T.self)
-    if typeName == "Node" || ClassDB.isParentClass(StringName(typeName), inherits: "Node") {
+    if ClassDB.isParentClass(T.godotClassName, inherits: "Node") {
         var hint = userHint
         var hintStr = userHintStr
 
@@ -213,8 +213,7 @@ public func _propInfo<Root, T>(
     userHintStr: String? = nil,
     userUsage: PropertyUsageFlags? = nil
 ) -> PropInfo where T: Object {
-    let typeName = String(describing: T.self)
-    if typeName == "Node" || ClassDB.isParentClass(StringName(typeName), inherits: "Node") {
+    if ClassDB.isParentClass(T.godotClassName, inherits: "Node") {
         var hint = userHint
         var hintStr = userHintStr
 
