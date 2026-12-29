@@ -4,6 +4,7 @@
 //
 
 import SwiftGodot
+@testable import SwiftGodotRuntime
 import SwiftGodotTestMacros
 
 /// Records the last frame on which its `_process` ran.
@@ -65,7 +66,15 @@ final class GodotMainActorTests {
     /// every time, rather than whenever the resume makes it back from the thread pool.
     @GodotMainActor
     public func testSignalResumesLandInTheSameDrain() async throws {
+        // This checks that the drain waits, not how fast the machine is. A busy machine can
+        // take longer than the normal timeout to bring a task back.
+        let arrivalTimeout = GodotMainActorExecutor.arrivalTimeout
+        GodotMainActorExecutor.arrivalTimeout = 5
+        defer { GodotMainActorExecutor.arrivalTimeout = arrivalTimeout }
+
         let frames = GodotFrames()
+        // After a late arrival, drains do not wait until one of them finds nothing in flight.
+        try await frames.wait(frames: 2)
         for attempt in 0 ..< 20 {
             let emitter = Node()
             let recorder = ResumeRecorder()

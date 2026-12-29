@@ -114,7 +114,9 @@ final class GodotMainActorExecutor: SerialExecutor, @unchecked Sendable {
     /// How long a drain waits for resumed tasks still on their way to this executor.  They
     /// normally arrive within a fraction of a millisecond. A longer delay means the global
     /// executor's threads are all busy, and waiting for them would only stall the frame.
-    static let arrivalTimeout: TimeInterval = 0.005
+    ///
+    /// Only tests change it, on Godot's main thread, which is also where drains read it.
+    nonisolated(unsafe) static var arrivalTimeout: TimeInterval = 0.005
 
     private enum PumpState {
         /// No pump; the next job requests one.

@@ -110,7 +110,7 @@ func generateVirtualProxy (_ p: Printer,
     } else {
         bodyRetType = nil
     }
-    p ("func _\(cdef.name)_proxy\(method.name) (instance: UnsafeMutableRawPointer?, args: UnsafePointer<UnsafeRawPointer?>?, retPtr: UnsafeMutableRawPointer?)") {
+    p ("fileprivate func _\(cdef.name)_proxy\(method.name) (instance: UnsafeMutableRawPointer?, args: UnsafePointer<UnsafeRawPointer?>?, retPtr: UnsafeMutableRawPointer?)") {
         var argCall = ""
         var argPrep = ""
         var i = 0
