@@ -206,10 +206,10 @@ extension Quaternion {
         if (1 - cosom) > GodotMath.cmpEpsilonReal {
             // standard case (slerp)
             omega = GodotMath.acos(cosom)
-            sinom = sin(omega)
+            sinom = _sin(omega)
             // Godot writes `1.0 - p_weight`: a double literal, so this sine is computed in double.
             scale0 = Float(sin((1.0 - Double(weight)) * Double(omega)) / Double(sinom))
-            scale1 = sin(weight * omega) / sinom
+            scale1 = _sin(weight * omega) / sinom
         } else {
             // "from" and "to" quaternions are very close
             //  ... so we can do a linear interpolation
@@ -253,12 +253,12 @@ extension Quaternion {
         // Conversion to quaternion as listed in https://ntrs.nasa.gov/archive/nasa/casi.ntrs.nasa.gov/19770024290.pdf (page A-6)
         // a3 is the angle of the first rotation, following the notation in this reference.
 
-        let cosA1 = cos(halfA1)
-        let sinA1 = sin(halfA1)
-        let cosA2 = cos(halfA2)
-        let sinA2 = sin(halfA2)
-        let cosA3 = cos(halfA3)
-        let sinA3 = sin(halfA3)
+        let cosA1 = _cos(halfA1)
+        let sinA1 = _sin(halfA1)
+        let cosA2 = _cos(halfA2)
+        let sinA2 = _sin(halfA2)
+        let cosA3 = _cos(halfA3)
+        let sinA3 = _sin(halfA3)
 
         return Quaternion(
             x: sinA1 * cosA2 * sinA3 + cosA1 * sinA2 * cosA3,
@@ -282,8 +282,8 @@ extension Quaternion {
         if d == 0 {
             return Quaternion(x: 0, y: 0, z: 0, w: 0)
         }
-        let sinAngle = sin(angle * 0.5)
-        let cosAngle = cos(angle * 0.5)
+        let sinAngle = _sin(angle * 0.5)
+        let cosAngle = _cos(angle * 0.5)
         let s = sinAngle / d
         return Quaternion(x: axis.x * s, y: axis.y * s, z: axis.z * s, w: cosAngle)
     }

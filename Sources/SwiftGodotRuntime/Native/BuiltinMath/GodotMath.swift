@@ -96,8 +96,13 @@ enum GodotMath {
 }
 
 // The C library's single-precision functions, under names that don't clash with `GodotMath`'s.
-@inlinable @inline(__always) func _acos(_ x: Float) -> Float { acos(x) }
-@inlinable @inline(__always) func _asin(_ x: Float) -> Float { asin(x) }
+//
+// These call the `f` functions by name. On Windows, `ucrt` has no `Float` overloads of `sin`, `atan2` and the others.
+@inlinable @inline(__always) func _acos(_ x: Float) -> Float { acosf(x) }
+@inlinable @inline(__always) func _asin(_ x: Float) -> Float { asinf(x) }
+@inlinable @inline(__always) func _sin(_ x: Float) -> Float { sinf(x) }
+@inlinable @inline(__always) func _cos(_ x: Float) -> Float { cosf(x) }
+@inlinable @inline(__always) func _atan2(_ y: Float, _ x: Float) -> Float { atan2f(y, x) }
 
 // MARK: - Godot's error macros
 

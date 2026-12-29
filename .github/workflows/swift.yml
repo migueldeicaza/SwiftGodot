@@ -5,9 +5,9 @@ name: Swift
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "4.8" ]
   pull_request:
-    branches: [ "main" ]
+    branches: [ "main", "4.8" ]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

@@ -71,17 +71,21 @@ final class OneShotConnection {
 
 /// Coordinates a single one-shot signal await.
 ///
-/// The continuation is resumed exactly once, by whichever of these happens first: the
-/// signal fires, the connection is refused or dropped, or the task is cancelled.  Godot
-/// emits from whatever thread it pleases, connections are released from whatever thread
-/// frees the emitter, and `withTaskCancellationHandler`'s `onCancel` is `@Sendable`, so
-/// every transition goes through the lock.
+/// The await has exactly one outcome, set by whichever of these happens first: the signal
+/// fires, the connection is refused or dropped, or the task is cancelled.  Godot emits from
+/// whatever thread it pleases, connections are released from whatever thread frees the
+/// emitter, and `withTaskCancellationHandler`'s `onCancel` is `@Sendable`, so every
+/// transition goes through the lock.
+///
+/// The connection is made before the task suspends, so the outcome can arrive before the
+/// continuation does.  It is then stored until ``begin(_:)`` collects it.
 final class OneShotAwaiter<Payload> {
     private let lock = NIOLock()
     private var continuation: CheckedContinuation<Payload, any Error>?
     private weak var connection: OneShotConnection?
     private var isSettled = false
-    private var cancelledBeforeStart = false
+    /// The outcome, while it waits for a continuation.
+    private var pendingOutcome: Result<Payload, any Error>?
 
     /// Whether the awaiting task continues on `GodotMainActor`.  Its resume is then announced
     /// to the actor's executor, so a frame's drain runs the task rather than finishing
@@ -92,32 +96,24 @@ final class OneShotAwaiter<Payload> {
         self.resumesOnGodotMainActor = resumesOnGodotMainActor
     }
 
-    /// Called right before every resume, of which there is exactly one.
-    private func willResume() {
-        if resumesOnGodotMainActor {
-            GodotMainActorHooks.willResume()
-        }
-    }
-
     /// Installs the continuation.
     ///
-    /// Returns `false` when cancellation arrived before the operation body ran, in which
-    /// case the continuation has already been resumed and no connection should be made.
+    /// Returns `false` when the outcome arrived first, in which case the continuation has
+    /// already been resumed with it.
+    @discardableResult
     func begin(_ c: CheckedContinuation<Payload, any Error>) -> Bool {
-        let alreadyCancelled = lock.withLock { () -> Bool in
-            if cancelledBeforeStart {
-                return true
+        let outcome = lock.withLock { () -> Result<Payload, any Error>? in
+            guard let outcome = pendingOutcome else {
+                continuation = c
+                return nil
             }
-            continuation = c
-            return false
+            pendingOutcome = nil
+            return outcome
         }
 
-        if alreadyCancelled {
-            willResume()
-            c.resume(throwing: CancellationError())
-            return false
-        }
-        return true
+        guard let outcome else { return true }
+        c.resume(with: outcome)
+        return false
     }
 
     /// Records the connection so a cancelled await can disconnect itself.
@@ -141,42 +137,36 @@ final class OneShotAwaiter<Payload> {
     }
 
     func fulfill(_ payload: Payload) {
-        takeContinuation()?.resume(returning: payload)
+        settle(.success(payload))
     }
 
     func fail(_ error: any Error) {
-        takeContinuation()?.resume(throwing: error)
+        settle(.failure(error))
     }
 
     func cancel() {
+        settle(.failure(CancellationError()))
+    }
+
+    /// Records the outcome, unless there is one already, and resumes the task if it is
+    /// suspended.
+    private func settle(_ outcome: Result<Payload, any Error>) {
         let c = lock.withLock { () -> CheckedContinuation<Payload, any Error>? in
             guard !isSettled else { return nil }
             isSettled = true
+            // Announced once per await, and under the lock, so that `begin` cannot resume
+            // the task, and the task arrive, before the announcement.
+            if resumesOnGodotMainActor {
+                GodotMainActorHooks.willResume()
+            }
             guard let c = continuation else {
-                // Cancellation beat the operation body; `begin` will resume instead.
-                cancelledBeforeStart = true
+                pendingOutcome = outcome
                 return nil
             }
             continuation = nil
             return c
         }
-        if let c {
-            willResume()
-            c.resume(throwing: CancellationError())
-        }
-    }
-
-    private func takeContinuation() -> CheckedContinuation<Payload, any Error>? {
-        lock.withLock { () -> CheckedContinuation<Payload, any Error>? in
-            guard !isSettled else { return nil }
-            isSettled = true
-            let c = continuation
-            continuation = nil
-            return c
-        }.map { c in
-            willResume()
-            return c
-        }
+        c?.resume(with: outcome)
     }
 }
 
@@ -210,38 +200,45 @@ nonisolated(nonsending) func awaitOneShotSignal<Payload>(
         }
     }
 
+    if Task.isCancelled {
+        awaiter.cancel()
+    } else {
+        // Connect here, not in the operation closure below.  Up to Swift 6.3, that closure
+        // runs on the global executor.  `connect` would then run off the caller's actor, and
+        // a signal emitted before it got there would be missed, leaving the task suspended
+        // forever.
+
+        // Capture the awaiter weakly in both closures.  Godot's connection owns them, and
+        // the awaiter is kept alive by this async frame for as long as either can fire; a
+        // strong capture would only lengthen the life of an awaiter nobody is waiting on.
+        let connection = OneShotConnection { [weak awaiter] in
+            awaiter?.fail(SignalAwaitError.targetUnavailable)
+        }
+        let callable = connection.makeCallable { [weak awaiter] arguments in
+            do throws(ArgumentAccessError) {
+                let payload = try decode(arguments)
+                awaiter?.fulfill(payload)
+            } catch {
+                awaiter?.fail(SignalAwaitError.payloadMismatch(error))
+            }
+        }
+
+        // Keep both alive until the outcome is recorded: if the connection is refused,
+        // releasing them would run `connection`'s deinit and report the wrong error.
+        withExtendedLifetime((connection, callable)) {
+            do {
+                try connect(callable)
+                awaiter.connected(connection)
+            } catch {
+                awaiter.fail(error)
+            }
+        }
+    }
+
     do {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { c in
-                guard awaiter.begin(c) else { return }
-
-                // Capture the awaiter weakly in both closures.  Godot's connection owns
-                // them, and the awaiter is kept alive by this async frame for as long as
-                // either can fire; a strong capture would only lengthen the life of an
-                // awaiter nobody is waiting on.
-                let connection = OneShotConnection { [weak awaiter] in
-                    awaiter?.fail(SignalAwaitError.targetUnavailable)
-                }
-                let callable = connection.makeCallable { [weak awaiter] arguments in
-                    do throws(ArgumentAccessError) {
-                        let payload = try decode(arguments)
-                        awaiter?.fulfill(payload)
-                    } catch {
-                        awaiter?.fail(SignalAwaitError.payloadMismatch(error))
-                    }
-                }
-
-                // Keep both alive until the outcome is recorded: if the connection is
-                // refused, releasing them would run `connection`'s deinit and report
-                // the wrong error.
-                withExtendedLifetime((connection, callable)) {
-                    do {
-                        try connect(callable)
-                        awaiter.connected(connection)
-                    } catch {
-                        awaiter.fail(error)
-                    }
-                }
+                awaiter.begin(c)
             }
         } onCancel: {
             awaiter.cancel()
