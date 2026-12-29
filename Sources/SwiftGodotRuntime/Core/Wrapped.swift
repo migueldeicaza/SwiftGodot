@@ -1673,12 +1673,9 @@ func setFunc(ptr: UnsafeMutableRawPointer?, namePtr: UnsafeRawPointer?, valuePtr
     guard let instance = original.value else { return 0 }
     let pname = StringName(fromPtr: namePtr)
     
-    if let variant = Variant(copying: valuePtr.bindMemory(to: VariantContent.self, capacity: 1).pointee),
-       instance._set(property: pname, value: variant) {
-        return 1
-    }
-    
-    return 0
+    // A Godot Nil arrives as nil, and `_set` must see it so that a property can be cleared.
+    let variant = Variant(copying: valuePtr.bindMemory(to: VariantContent.self, capacity: 1).pointee)
+    return instance._set(property: pname, value: variant) ? 1 : 0
 }
 
 /// Allows subclasses to override the behavior of `get()` via our own `_get()` function.
