@@ -198,41 +198,34 @@ struct MethodArgument {
     }
 }
 
+/// Returns the expression whose storage Godot reads for `argument`. Prints the statement that converts it, if one is necessary.
+func marshalingAccessor(_ p: Printer, _ argument: MethodArgument) -> String {
+    switch argument.translation {
+    case .variant, .contentRef:
+        return "\(argument.name).content"
+    case .string:
+        p("let \(argument.name) = GString(\(argument.name))")
+        return "\(argument.name).content"
+    case .direct, .cPointer:
+        return argument.name
+    case .objectRef(let isOptional):
+        return isOptional ? "\(argument.name)?.handle" : "\(argument.name).handle"
+    case .rawValue:
+        return "\(argument.name).rawValue"
+    case .typedArray:
+        return "\(argument.name).array.content"
+    case .directPromoted(let promotedType):
+        p("let \(argument.name) = \(promotedType)(\(argument.name))")
+        return argument.name
+    }
+}
+
 func preparingArguments(_ p: Printer, arguments: [MethodArgument], body: () -> Void) {
     func withNestedUnsafe(index: Int) {
         if index >= arguments.count {
             body()
         } else {
-            let argument = arguments[index]
-            let accessor: String
-            
-            switch argument.translation {
-            case .variant:
-                accessor = "\(argument.name).content"
-            case .contentRef:
-                accessor = "\(argument.name).content"
-            case .string:
-                p("let \(argument.name) = GString(\(argument.name))")
-                accessor = "\(argument.name).content"
-            case .direct:
-                accessor = argument.name
-            case .objectRef(let isOptional):
-                if isOptional {
-                    accessor = "\(argument.name)?.handle"
-                } else {
-                    accessor = "\(argument.name).handle"
-                }
-            case .rawValue:
-                accessor = "\(argument.name).rawValue"
-            case .typedArray:
-                accessor = "\(argument.name).array.content"
-            case .cPointer:
-                accessor = "\(argument.name)"
-            case .directPromoted(let promotedType):
-                p("let \(argument.name) = \(promotedType)(\(argument.name))")
-                accessor = argument.name
-            }
-            
+            let accessor = marshalingAccessor(p, arguments[index])
             p("withUnsafePointer(to: \(accessor))", arg: " pArg\(index) in") {
                 withNestedUnsafe(index: index + 1)
             }
@@ -240,6 +233,12 @@ func preparingArguments(_ p: Printer, arguments: [MethodArgument], body: () -> V
     }
     
     withNestedUnsafe(index: 0)
+}
+
+/// Prints one `withUnsafeArguments` call, which is much smaller than the nested closures of `preparingArguments`.
+func callingWithArguments(_ p: Printer, arguments: [MethodArgument], call: (CallArgsRef) -> String) {
+    let accessors = arguments.map { marshalingAccessor(p, $0) }
+    p("withUnsafeArguments(\(accessors.joined(separator: ", "))) { pArgs in \(call("pArgs")) }")
 }
 
 func preparingMandatoryVariadicArguments(_ p: Printer, arguments: [JGodotArgument], body: () -> Void) {
@@ -285,11 +284,7 @@ func generateMethodCall(_ p: Printer, isVariadic: Bool, arguments: [JGodotArgume
         if methodArguments.isEmpty {
             p(call("nil", .literal(0)))
         } else {
-            preparingArguments(p, arguments: methodArguments) {
-                aggregatingPreparedArguments(p, argumentsCount: methodArguments.count) {
-                    p(call("pArgs", .literal(methodArguments.count)))
-                }
-            }
+            callingWithArguments(p, arguments: methodArguments) { call($0, .literal(methodArguments.count)) }
         }
     } else {
         if methodArguments.isEmpty {
@@ -465,16 +460,7 @@ func generateMethod(_ p: Printer, method: MethodDefinition, className: String, c
         switch generatedMethodKind {
         case .classMethod:
             p.staticProperty(visibility: staticVarVisibility, isStored: true, name: bindName, type: "GDExtensionMethodBindPtr") {
-                p ("var methodName = FastStringName(\"\(method.name)\")")
-            
-                p ("return withUnsafePointer(to: &\(className).godotClassName.content)", arg: " classPtr in") {
-                    p ("withUnsafePointer(to: &methodName.content)", arg: " mnamePtr in") {
-                        p ("guard let bind = gi.classdb_get_method_bind(classPtr, mnamePtr, \(methodHash)) else", arg: "") {
-                            p ("fatalError(\"SwiftGodot: \(className).\(method.name) is not available in the running Godot (these bindings were generated for Godot \(apiVersionString))\")")
-                        }
-                        p ("return bind")
-                    }
-                }
+                p ("swiftGodotMethodBind(\(className).godotClassName, \"\(method.name)\", \(methodHash))")
             }
         case .utilityFunction:
             p.staticProperty(visibility: staticVarVisibility, isStored: true, name: bindName, type: "GDExtensionPtrUtilityFunction") {

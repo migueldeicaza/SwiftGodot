@@ -122,7 +122,7 @@ class Printer {
             print("Indentation out of sync, the nested block messed with indentation")
         }
         indent -= 1
-        p ("}\(suffix)\n")
+        p ("}\(suffix)")
     }
 
     func callAsFunction(_ str: String) {
