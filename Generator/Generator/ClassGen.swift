@@ -484,22 +484,15 @@ func generateProperties (_ p: Printer,
             doc (p, cdef, property.description)
         }
         p ("\(asSingleton ? "static" : "final") public var \(godotPropertyToSwift (property.name, inClass: cdef.name)): \(type!)"){
-            p ("get"){
-                p ("return \(getterName) (\(gettterArgName)\(access))")
-            }
+            p ("get { \(getterName) (\(gettterArgName)\(access)) }")
             referencedMethods.insert (property.getter)
             if let setter = property.setter {
-                p ("set") {
-                    var value = "newValue"
-                    if type == "StringName" && setterMethod?.arguments![0].type == "String" {
-                        value = "String (newValue)"
-                    }
-                    var ignore = ""
-                    if setterMethod?.returnValue != nil {
-                        ignore = "_ = "
-                    }
-                    p ("\(ignore)\(setterName) (\(access)\(access != "" ? ", " : "")\(setterArgName)\(value))")
+                var value = "newValue"
+                if type == "StringName" && setterMethod?.arguments![0].type == "String" {
+                    value = "String (newValue)"
                 }
+                let ignore = setterMethod?.returnValue != nil ? "_ = " : ""
+                p ("set { \(ignore)\(setterName) (\(access)\(access != "" ? ", " : "")\(setterArgName)\(value)) }")
                 referencedMethods.insert (setter)
             }
         }
