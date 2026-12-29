@@ -112,6 +112,29 @@ class Printer {
         }
     }
 
+    /// Prints a static property whose value is a single expression, without a closure for the stored form.
+    /// See the other overload for the meaning of `isStored`.
+    ///
+    /// Hosts that restart Godot or run several instances need the computed form (`static var`): it evaluates
+    /// `expression` on each access, so it always asks the current `gi`. Never store the value in that mode.
+    func staticProperty(visibility: String = "", isStored: Bool, name: String, type: String, expression: String) {
+        let prefix = visibility.isEmpty ? "" : "\(visibility) "
+        let stored = "\(prefix)static let \(name): \(type) = \(expression)"
+        let computed = "\(prefix)static var \(name): \(type) { \(expression) }"
+
+        if noStaticCaches && isStored && staticCachesOnMacOS {
+            p("#if os(macOS)")
+            p(stored)
+            p("#else")
+            p(computed)
+            p("#endif")
+        } else if noStaticCaches || !isStored {
+            p(computed)
+        } else {
+            p(stored)
+        }
+    }
+
     // Prints a block, automatically indents the code in the closure
     func b(_ str: String, arg: String? = nil, suffix: String = "", block: () -> ()) {
         p (str + " {" + (arg ?? ""))

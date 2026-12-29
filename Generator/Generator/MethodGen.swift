@@ -238,7 +238,13 @@ func preparingArguments(_ p: Printer, arguments: [MethodArgument], body: () -> V
 /// Prints one `withUnsafeArguments` call, which is much smaller than the nested closures of `preparingArguments`.
 func callingWithArguments(_ p: Printer, arguments: [MethodArgument], call: (CallArgsRef) -> String) {
     let accessors = arguments.map { marshalingAccessor(p, $0) }
-    p("withUnsafeArguments(\(accessors.joined(separator: ", "))) { pArgs in \(call("pArgs")) }")
+    let helper = "withUnsafeArguments(\(accessors.joined(separator: ", ")))"
+    let body = call("pArgs")
+    if body.contains("\n") {
+        p(helper, arg: " pArgs in") { p(body) }
+    } else {
+        p("\(helper) { pArgs in \(body) }")
+    }
 }
 
 func preparingMandatoryVariadicArguments(_ p: Printer, arguments: [JGodotArgument], body: () -> Void) {
@@ -459,9 +465,8 @@ func generateMethod(_ p: Printer, method: MethodDefinition, className: String, c
         let staticVarVisibility = if bindName != "method_get_class" && bindName != "method_unreference" { "fileprivate" } else { "" }
         switch generatedMethodKind {
         case .classMethod:
-            p.staticProperty(visibility: staticVarVisibility, isStored: true, name: bindName, type: "GDExtensionMethodBindPtr") {
-                p ("swiftGodotMethodBind(\(className).godotClassName, \"\(method.name)\", \(methodHash))")
-            }
+            p.staticProperty(visibility: staticVarVisibility, isStored: true, name: bindName, type: "GDExtensionMethodBindPtr",
+                             expression: "swiftGodotMethodBind(\(className).godotClassName, \"\(method.name)\", \(methodHash))")
         case .utilityFunction:
             p.staticProperty(visibility: staticVarVisibility, isStored: true, name: bindName, type: "GDExtensionPtrUtilityFunction") {
                 p ("var methodName = FastStringName(\"\(method.name)\")")

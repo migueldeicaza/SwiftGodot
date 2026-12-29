@@ -13,9 +13,10 @@ func generateUnsafePointerHelpers(_ p: Printer) {
     /// Looks up a method bind, or stops with a message that names the method.
     @_spi(SwiftGodotRuntimePrivate) @inline(never)
     public func swiftGodotMethodBind(_ className: StringName, _ method: StaticString, _ hash: Int64) -> GDExtensionMethodBindPtr {
-        let methodName = FastStringName(method)
+        // `&` keeps `methodName` alive during the call; reading `content` by value would not.
+        var methodName = FastStringName(method)
         return withUnsafePointer(to: className.content) { classPtr in
-            withUnsafePointer(to: methodName.content) { mnamePtr in
+            withUnsafePointer(to: &methodName.content) { mnamePtr in
                 guard let bind = gi.classdb_get_method_bind(classPtr, mnamePtr, hash) else {
                     fatalError("SwiftGodot: \\(className).\\(method) is not available in the running Godot (these bindings were generated for Godot \(apiVersionString))")
                 }
