@@ -66,6 +66,40 @@ final class SignalAwaiterTests {
         }
     }
 
+    /// An outcome that arrives before the continuation does is stored, not lost.
+    @GodotMainActor
+    public func testOutcomeBeforeContinuationIsKept() async throws {
+        let awaiter = OneShotAwaiter<Int>()
+        awaiter.fulfill(42)
+        awaiter.cancel()
+
+        let value: Int = try await withCheckedThrowingContinuation { continuation in
+            assertFalse(awaiter.begin(continuation), "the outcome was already there")
+        }
+        assertEqual(value, 42, "the first outcome should win")
+    }
+
+    /// The connection is made on the caller's actor before the task suspends.  Otherwise a
+    /// signal emitted right after the await starts is missed, and the task never resumes.
+    @GodotMainActor
+    public func testConnectsOnTheCallersActor() async throws {
+        let owner = Object()
+        defer { owner.free() }
+        let signalName = StringName("script_changed")
+        var connectedOnMainThread = false
+
+        try await awaitOneShotSignal(
+            decode: { (_: borrowing Arguments) throws(ArgumentAccessError) -> Void in },
+            connect: { callable in
+                connectedOnMainThread = GodotMainActorExecutor.shared.isOnGodotMainThread
+                assertEqual(owner.connect(signal: signalName, callable: callable,
+                    flags: UInt32(Object.ConnectFlags.oneShot.rawValue)), .ok)
+                _ = owner.emitSignal(signalName)
+            },
+            disconnect: { _ in })
+        assertTrue(connectedOnMainThread, "connect should run on Godot's main thread")
+    }
+
     /// Callables made from the same connection compare equal; callables made from
     /// different connections do not.  Disconnecting on cancellation depends on this.
     @GodotMainActor
