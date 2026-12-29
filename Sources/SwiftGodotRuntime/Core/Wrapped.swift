@@ -292,19 +292,18 @@ open class Wrapped: Equatable, Identifiable, Hashable {
                     extensionInterface.objectDeinited(object: self)
                     return
                 }
-                // Late in shutdown Godot has deleted its MessageQueue. `callDeferred` after that point
-                // crashes. Releasing it right here also isn't safe because this deinit can run inside
-                // Godot's `unreference`. We have to leave the reference to Godot's exit-time cleanup.
-                guard canDeferRelease else {
-                    extensionInterface.objectDeinited(object: self)
-                    return
-                }
-                var queue = false
+                var queued = false
                 #if SWIFTGODOT_WITH_MULTI_PROCESS
-                var deferred: Callable?
                 let id = extensionInterface.getCurrenDomain()
                 #endif
+                // The check, the queueing and `callDeferred` all happen under `freeLock`, so shutdown can't stop
+                // deferred calls between them (see `setCanDeferRelease`).
                 freeLock.withLockVoid {
+                    // Late in shutdown Godot deletes its MessageQueue. `callDeferred` after that point
+                    // crashes. Releasing it right here also isn't safe because this deinit can run inside
+                    // Godot's `unreference`. We have to leave the reference to Godot's exit-time cleanup.
+                    guard canDeferReleaseLocked() else { return }
+                    queued = true
                     #if SWIFTGODOT_WITH_MULTI_PROCESS
                     if pendingReleaseCallables[id] == nil {
                         pendingReleaseCallables[id] = Callable ({ (args: borrowing Arguments) in
@@ -314,8 +313,7 @@ open class Wrapped: Equatable, Identifiable, Hashable {
                     }
                     pendingReleaseHandles[id, default: []].append(handle)
                     if pendingReleaseHandles[id]?.count == 1 {
-                        queue = true
-                        deferred = pendingReleaseCallables[id]
+                        pendingReleaseCallables[id]?.callDeferred()
                     }
                     #else
                     if Wrapped.deferred == nil {
@@ -326,16 +324,13 @@ open class Wrapped: Equatable, Identifiable, Hashable {
                     }
                     pendingReleaseHandles.append(handle)
                     if pendingReleaseHandles.count == 1 {
-                        queue = true
+                        Wrapped.deferred?.callDeferred()
                     }
                     #endif
                 }
-                if queue {
-                    #if SWIFTGODOT_WITH_MULTI_PROCESS
-                    deferred?.callDeferred()
-                    #else
-                    Wrapped.deferred?.callDeferred()
-                    #endif
+                guard queued else {
+                    extensionInterface.objectDeinited(object: self)
+                    return
                 }
             }
         }
@@ -1035,8 +1030,46 @@ var tableLock = NIOLock()
 // Lock for the pending free list
 var freeLock = NIOLock()
 
-/// Whether a RefCounted wrapper's deinit can safely queue the release of its native reference with `callDeferred`
-var canDeferRelease = true
+#if SWIFTGODOT_WITH_MULTI_PROCESS
+/// The domains whose engine is about to delete its MessageQueue. Use only under `freeLock`.
+private var deferredReleaseStoppedDomains: Set<UInt8> = []
+#else
+/// Whether the engine is about to delete its MessageQueue. Use only under `freeLock`.
+private var deferredReleaseStopped = false
+#endif
+
+/// Whether the current domain's engine still accepts `callDeferred`. Call this with `freeLock` held, and make the
+/// deferred call before you release the lock.
+func canDeferReleaseLocked() -> Bool {
+    #if SWIFTGODOT_WITH_MULTI_PROCESS
+    !deferredReleaseStoppedDomains.contains(extensionInterface.getCurrenDomain())
+    #else
+    !deferredReleaseStopped
+    #endif
+}
+
+/// Sets whether the current domain's engine accepts `callDeferred`.
+///
+/// A caller that finds the value true under `freeLock` makes its deferred call before it releases the lock. Thus
+/// no deferred call starts after this function returns false.
+///
+/// - Parameters:
+///   - value: False when the engine is about to delete its MessageQueue, true when an engine starts.
+func setCanDeferRelease(_ value: Bool) {
+    freeLock.withLockVoid {
+        #if SWIFTGODOT_WITH_MULTI_PROCESS
+        let id = extensionInterface.getCurrenDomain()
+        if value {
+            deferredReleaseStoppedDomains.remove(id)
+        } else {
+            deferredReleaseStoppedDomains.insert(id)
+        }
+        #else
+        deferredReleaseStopped = !value
+        #endif
+    }
+}
+
 #if SWIFTGODOT_WITH_MULTI_PROCESS
 var pendingReleaseHandles: [UInt8: [GodotNativeObjectPointer]] = [:]
 var pendingReleaseCallables: [UInt8: Callable] = [:]
@@ -1129,6 +1162,21 @@ public func releasePendingObjects() {
         if result {
             gi.object_destroy(handle)
         }
+    }
+}
+
+/// Releases queued objects until none are left, including any queued by the releases themselves.
+func releasePendingObjectsUntilEmpty() {
+    while true {
+        let empty = freeLock.withLock {
+            #if SWIFTGODOT_WITH_MULTI_PROCESS
+            (pendingReleaseHandles[extensionInterface.getCurrenDomain()] ?? []).isEmpty
+            #else
+            pendingReleaseHandles.isEmpty
+            #endif
+        }
+        if empty { return }
+        releasePendingObjects()
     }
 }
 
