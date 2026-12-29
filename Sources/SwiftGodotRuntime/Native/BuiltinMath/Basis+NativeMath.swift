@@ -351,20 +351,20 @@ extension Basis {
                     if m10 == 0 && m01 == 0 && m12 == 0 && m21 == 0 && m11 == 1 {
                         // return the simplest form (human friendlier in editor and scripts)
                         euler.x = 0
-                        euler.y = atan2(m02, m00)
+                        euler.y = _atan2(m02, m00)
                         euler.z = 0
                     } else {
-                        euler.x = atan2(-m12, m22)
+                        euler.x = _atan2(-m12, m22)
                         euler.y = GodotMath.asin(sy)
-                        euler.z = atan2(-m01, m00)
+                        euler.z = _atan2(-m01, m00)
                     }
                 } else {
-                    euler.x = atan2(m21, m11)
+                    euler.x = _atan2(m21, m11)
                     euler.y = -halfPi
                     euler.z = 0
                 }
             } else {
-                euler.x = atan2(m21, m11)
+                euler.x = _atan2(m21, m11)
                 euler.y = halfPi
                 euler.z = 0
             }
@@ -382,18 +382,18 @@ extension Basis {
             let sz = m01
             if sz < (1 - epsilon) {
                 if sz > -(1 - epsilon) {
-                    euler.x = atan2(m21, m11)
-                    euler.y = atan2(m02, m00)
+                    euler.x = _atan2(m21, m11)
+                    euler.y = _atan2(m02, m00)
                     euler.z = GodotMath.asin(-sz)
                 } else {
                     // It's -1
-                    euler.x = -atan2(m12, m22)
+                    euler.x = -_atan2(m12, m22)
                     euler.y = 0
                     euler.z = halfPi
                 }
             } else {
                 // It's 1
-                euler.x = -atan2(m12, m22)
+                euler.x = -_atan2(m12, m22)
                 euler.y = 0
                 euler.z = -halfPi
             }
@@ -414,23 +414,23 @@ extension Basis {
                     // is this a pure X rotation?
                     if m10 == 0 && m01 == 0 && m02 == 0 && m20 == 0 && m00 == 1 {
                         // return the simplest form (human friendlier in editor and scripts)
-                        euler.x = atan2(-m12, m11)
+                        euler.x = _atan2(-m12, m11)
                         euler.y = 0
                         euler.z = 0
                     } else {
                         // Godot calls std::asin here, without Math::asin's clamping; m12 is in range.
-                        euler.x = asin(-m12)
-                        euler.y = atan2(m02, m22)
-                        euler.z = atan2(m10, m11)
+                        euler.x = _asin(-m12)
+                        euler.y = _atan2(m02, m22)
+                        euler.z = _atan2(m10, m11)
                     }
                 } else { // m12 == -1
                     euler.x = halfPi
-                    euler.y = atan2(m01, m00)
+                    euler.y = _atan2(m01, m00)
                     euler.z = 0
                 }
             } else { // m12 == 1
                 euler.x = -halfPi
-                euler.y = -atan2(m01, m00)
+                euler.y = -_atan2(m01, m00)
                 euler.z = 0
             }
 
@@ -448,18 +448,18 @@ extension Basis {
             let sz = m10
             if sz < (1 - epsilon) {
                 if sz > -(1 - epsilon) {
-                    euler.x = atan2(-m12, m11)
-                    euler.y = atan2(-m20, m00)
+                    euler.x = _atan2(-m12, m11)
+                    euler.y = _atan2(-m20, m00)
                     euler.z = GodotMath.asin(sz)
                 } else {
                     // It's -1
-                    euler.x = atan2(m21, m22)
+                    euler.x = _atan2(m21, m22)
                     euler.y = 0
                     euler.z = -halfPi
                 }
             } else {
                 // It's 1
-                euler.x = atan2(m21, m22)
+                euler.x = _atan2(m21, m22)
                 euler.y = 0
                 euler.z = halfPi
             }
@@ -477,18 +477,18 @@ extension Basis {
             if sx < (1 - epsilon) {
                 if sx > -(1 - epsilon) {
                     euler.x = GodotMath.asin(sx)
-                    euler.y = atan2(-m20, m22)
-                    euler.z = atan2(-m01, m11)
+                    euler.y = _atan2(-m20, m22)
+                    euler.z = _atan2(-m01, m11)
                 } else {
                     // It's -1
                     euler.x = -halfPi
-                    euler.y = atan2(m02, m00)
+                    euler.y = _atan2(m02, m00)
                     euler.z = 0
                 }
             } else {
                 // It's 1
                 euler.x = halfPi
-                euler.y = atan2(m02, m00)
+                euler.y = _atan2(m02, m00)
                 euler.z = 0
             }
             return euler
@@ -504,20 +504,20 @@ extension Basis {
             let sy = m20
             if sy < (1 - epsilon) {
                 if sy > -(1 - epsilon) {
-                    euler.x = atan2(m21, m22)
+                    euler.x = _atan2(m21, m22)
                     euler.y = GodotMath.asin(-sy)
-                    euler.z = atan2(m10, m00)
+                    euler.z = _atan2(m10, m00)
                 } else {
                     // It's -1
                     euler.x = 0
                     euler.y = halfPi
-                    euler.z = -atan2(m01, m11)
+                    euler.z = -_atan2(m01, m11)
                 }
             } else {
                 // It's 1
                 euler.x = 0
                 euler.y = -halfPi
-                euler.z = -atan2(m01, m11)
+                euler.z = -_atan2(m01, m11)
             }
             return euler
 
