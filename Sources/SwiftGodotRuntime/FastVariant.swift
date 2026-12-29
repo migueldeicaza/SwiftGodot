@@ -39,8 +39,8 @@ public struct VariantContent: Equatable {
     
     /// Whether this is a Godot Nil. The type tag alone is used to decide (the Variant's first 32 bits).
     ///
-    /// Godot sets only the tag of a Nil Variant and leaves its other bytes uninitialized, so comparing
-    /// the whole content against ``zero`` gets the wrong result.
+    /// The padding after the tag is not initialized, and a Variant that becomes Nil can keep its old payload,
+    /// so comparing the whole content against ``zero`` gets the wrong result.
     @inline(__always)
     @inlinable
     var isNil: Bool {
