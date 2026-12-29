@@ -14,12 +14,16 @@ private func isGodotMainThread() -> Bool {
 }
 
 /// Runs `withTaskCancellationHandler` from a `nonisolated(nonsending)` function, as
-/// `awaitOneShotSignal` does, and reports where its operation closure ran.
-private nonisolated(nonsending) func operationThreadFromNonsending() async -> Bool {
+/// `awaitOneShotSignal` does, and reports where the function continues after it.
+///
+/// Where the operation closure itself runs is not checked: up to Swift 6.3 it runs on the
+/// global executor, so `awaitOneShotSignal` must not depend on it.
+private nonisolated(nonsending) func threadAfterHandlerFromNonsending() async -> Bool {
     await withTaskCancellationHandler {
-        isGodotMainThread()
+        await Task.yield()
     } onCancel: {
     }
+    return isGodotMainThread()
 }
 
 @SwiftGodotTestSuite
@@ -35,15 +39,15 @@ final class ConcurrencyAssumptionTests {
         assertTrue(onMain, "operation closure left Godot's main thread")
     }
 
-    /// The same, through a `nonisolated(nonsending)` function: the case `emitted` relies
-    /// on to connect and disconnect from the caller's actor.
+    /// A `nonisolated(nonsending)` function is back on the caller's actor after the handler
+    /// returns: the case `emitted` relies on to disconnect from the caller's actor.
     @GodotMainActor
-    public func testCancellationHandlerOperationRunsOnTheCallersActorThroughNonsending() async {
-        let onMain = await operationThreadFromNonsending()
-        assertTrue(onMain, "operation closure left Godot's main thread")
+    public func testNonsendingFunctionContinuesOnTheCallersActorAfterCancellationHandler() async {
+        let onMain = await threadAfterHandlerFromNonsending()
+        assertTrue(onMain, "the function continued off Godot's main thread")
     }
 
-    /// ...and stays there after suspending inside it, as `emitted`'s does.
+    /// ...and stays there after suspending inside it.
     @GodotMainActor
     public func testCancellationHandlerOperationStaysOnTheActorAcrossASuspension() async throws {
         let onMain = try await withTaskCancellationHandler {
