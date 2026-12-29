@@ -2,7 +2,8 @@
 //  NilVariantTests.swift
 //  SwiftGodotTestExtension
 //
-//  Godot sets only the type tag (the first 32 bits) of a Nil Variant and leaves the other bytes uninitialized.
+//  Only the type tag (the first 32 bits) identifies a Nil Variant. The padding after the tag is not initialized,
+//  and a Variant that becomes Nil can keep its old payload.
 //  These tests build such a Nil on purpose, because one received from Godot only has leftover bytes some of the time.
 //
 
@@ -50,10 +51,15 @@ final class NilVariantTests {
         }
     }
 
-    /// Values whose payload is all zeros are not Nil.
+    /// Zero, false and the empty string are not Nil.
     public func testZeroValuesAreNotNil() {
         assertEqual(Variant(copying: Variant(0).content).flatMap { Int($0) }, 0)
         assertEqual(Variant(copying: Variant(false).content).flatMap { Bool($0) }, false)
-        assertEqual(Variant(copying: Variant("").content).flatMap { String($0) }, "")
+
+        // The empty string has a heap buffer, so the source must stay alive during the copy
+        let empty = Variant("")
+        withExtendedLifetime(empty) {
+            assertEqual(Variant(copying: empty.content).flatMap { String($0) }, "")
+        }
     }
 }
