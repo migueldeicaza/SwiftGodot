@@ -354,7 +354,7 @@ func generateConstants (_ p: Printer,
     
     for constant in constants {
         doc (p, cdef, constant.description)
-        p ("public static let \(snakeToCamel (constant.name)) = \(constant.value)")
+        p ("@_alwaysEmitIntoClient public static var \(snakeToCamel (constant.name)): Int { \(constant.value) }")
     }
 }
 func generateProperties (_ p: Printer,
@@ -368,6 +368,7 @@ func generateProperties (_ p: Printer,
 
     func findMethod (forProperty: JGodotProperty, startAt: JGodotExtensionAPIClass, name: String, resolvedName: inout String, argName: inout String) -> JGodotClassMethod? {
         if let here = methods.first(where: { $0.name == name}) {
+            resolvedName = propertyAccessorName(className: startAt.name, methodName: name)
             return here
         }
         var cdef: JGodotExtensionAPIClass? = startAt
@@ -386,6 +387,7 @@ func generateProperties (_ p: Printer,
                 // Now, if the parent class has a property referencing this,
                 // we use the mapped name, otherwise, we use the raw name
                 if cdef.properties?.contains(where: { $0.getter == there.name || $0.setter == there.name }) ?? false {
+                    resolvedName = propertyAccessorName(className: cdef.name, methodName: name)
                     return there
                 }
                 resolvedName = godotMethodToSwift (there.name)
@@ -483,6 +485,7 @@ func generateProperties (_ p: Printer,
         if property.description != "" {
             doc (p, cdef, property.description)
         }
+        p ("@_alwaysEmitIntoClient")
         p ("\(asSingleton ? "static" : "final") public var \(godotPropertyToSwift (property.name, inClass: cdef.name)): \(type!)"){
             p ("get"){
                 p ("return \(getterName) (\(gettterArgName)\(access))")
@@ -555,7 +558,7 @@ func generateSignals (_ p: Printer,
         doc (p, cdef, "obj.\(signalName).connect {\(lambdaSig)")
         p ("///    print (\"caught signal\")\n/// }")
         doc (p, cdef, "```")
-        p ("public var \(signalName): \(signalProxyType) { \(signalProxyType) (target: self, signalName: \"\(signal.name)\") }")
+        p ("@_alwaysEmitIntoClient final public var \(signalName): \(signalProxyType) { \(signalProxyType) (target: self, signalName: \"\(signal.name)\") }")
         p ("")
     }
 }
@@ -707,7 +710,7 @@ func processClass (cdef: JGodotExtensionAPIClass, outputDir: String?) async {
                     // The native object stays alive until the queued release runs.
                     // Remove it from ResourceCache now so a reload parses the file again.
                     if !isFrameworkWrapper(type(of: self)), getReferenceCount() == 1 {
-                        set_path("")
+                        _Resource_set_path("")
                     }
                 }
                 """)

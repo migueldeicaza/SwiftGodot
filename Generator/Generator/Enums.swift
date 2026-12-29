@@ -81,7 +81,7 @@ func generateEnums (_ p: Printer, cdef: JClassInfo?, values: [JGodotGlobalEnumEl
                     doc (p, cdef, enumVal.description)
                     let optionName = escapeSwift (name)
                     optionNames.append(optionName)
-                    p ("public static let \(optionName) = \(enumDef.name) (rawValue: \(enumVal.value))")
+                    p ("@_alwaysEmitIntoClient public static var \(optionName): Self { Self (rawValue: \(enumVal.value)) }")
                 }
                 
                 p ("/// A textual representation of this instance, suitable for debugging")
@@ -106,6 +106,7 @@ func generateEnums (_ p: Printer, cdef: JClassInfo?, values: [JGodotGlobalEnumEl
         
         p ("public enum \(getGodotType (SimpleType (type: enumDefName))): Int64, CaseIterable\(extraConformances)") {
             var used = Set<Int> ()
+            var caseNames: [String] = []
             
             func getName (_ enumVal: JGodotValueElement) -> String? {
                 let enumValName = enumVal.name
@@ -130,16 +131,17 @@ func generateEnums (_ p: Printer, cdef: JClassInfo?, values: [JGodotGlobalEnumEl
                 } else {
                     prefix = ""
                 }
-                used.insert(enumVal.value)
 
                 doc (p, cdef, enumVal.description)
                 let enumName = escapeSwift(name)
+                if used.insert(enumVal.value).inserted { caseNames.append(".\(enumName)") }
                 if "\(enumDef.name).\(enumVal.name)" == "Variant.Type.TYPE_NIL" {
                     p("/// This case resurfaces during internal bridging of some operators and you will never encounter it")
                 }
                 p ("\(prefix)case \(enumName) = \(enumVal.value) // \(enumVal.name)")
             }
             
+            p ("@_alwaysEmitIntoClient public static var allCases: [Self] { [\(caseNames.joined(separator: ", "))] }")
             if enumDefName == "Error" {
                 /// Provides the description of the error.
                 p ("public var localizedDescription: String { GD.errorString(error: self.rawValue) }")

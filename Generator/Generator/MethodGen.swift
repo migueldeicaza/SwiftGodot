@@ -495,9 +495,9 @@ func generateMethod(_ p: Printer, method: MethodDefinition, className: String, c
             inlineAttribute = "@inline(__always)"
             // Try to hide as much as possible, but we know that Godot child nodes will want to use these
             // (DirectionalLight3D and Light3D) rely on this.
-            visibilityAttribute = method.name == "get_param" || method.name == "set_param" ? nil : "fileprivate"
+            visibilityAttribute = "@usableFromInline"
             omitAllArgumentLabels = true
-            swiftMethodName = method.name
+            swiftMethodName = propertyAccessorName(className: className, methodName: method.name)
         } else {
             inlineAttribute = nil
             visibilityAttribute = "public"
@@ -898,4 +898,10 @@ func generateMethod(_ p: Printer, method: MethodDefinition, className: String, c
         }
     }
     return registerVirtualMethodName
+}
+
+/// The name of the hidden method behind a generated property. Clients inline the property and
+/// call this method, so it is not `fileprivate`; the class name prevents clashes in subclasses.
+func propertyAccessorName(className: String, methodName: String) -> String {
+    "_\(className)_\(methodName)"
 }
