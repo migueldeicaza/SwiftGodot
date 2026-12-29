@@ -73,8 +73,10 @@ def generated_code_size(build_root):
 def with_change(value, old, text):
     if old is None:
         return text(value)
-    difference = value - old
-    return f"{text(value)} ({'+' if difference >= 0 else '-'}{text(abs(difference))})"
+    change = text(abs(value - old))
+    # A change that rounds to zero has no sign, so that the report does not show "-0.0 MB".
+    sign = "" if change == text(0) else "+" if value > old else "-"
+    return f"{text(value)} ({sign}{change})"
 
 
 def main():
@@ -90,6 +92,10 @@ def main():
         found = [d for d in build_root.glob(f"*/{arguments.build_dir.name}") if any(library_path(d, n) for n in LIBRARIES)]
         if found:
             arguments.build_dir = max(found, key=lambda p: p.stat().st_mtime)
+
+    if not (build_root / "plugins" / "outputs").is_dir():
+        # The build directory can include the target triple, as in `.build/arm64-apple-macosx/debug`.
+        build_root = build_root.parent
 
     report = {"libraries": {}, "generated": generated_code_size(build_root)}
     for name in LIBRARIES:
