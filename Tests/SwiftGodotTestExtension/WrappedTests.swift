@@ -193,6 +193,6 @@ final class DuplicateClassRegistrationTests {
 
         assertEqual(duplicateClassNames, ["DuplicateClassTestNode"])
         assertTrue(ClassDB.classExists(class: "DuplicateClassTestNode"))
-        assertTrue(registeredUserType(named: "DuplicateClassTestNode") === DuplicateClassTestNode.self)
+        assertTrue(registeredUserType(named: "DuplicateClassTestNode") == DuplicateClassTestNode.self)
     }
 }
