@@ -253,7 +253,12 @@ open class Wrapped: Equatable, Identifiable, Hashable {
     public static func attemptToUseObjectFreedByGodot() {
         fatalError ("Wrapped.handle was nil, which indicates the object was cleared by Godot")
     }
-    @_spi(SwiftGodotRuntimePrivate) open class func getVirtualDispatcher(name: StringName) ->  GDExtensionClassCallVirtual? {
+
+    // The generated GDExtension class hides the C module of the same name in
+    // Swift 6.3 interfaces. Use this alias in the generated overrides.
+    @_spi(SwiftGodotRuntimePrivate) public typealias VirtualDispatcher = GDExtensionClassCallVirtual
+
+    @_spi(SwiftGodotRuntimePrivate) open class func getVirtualDispatcher(name: StringName) -> VirtualDispatcher? {
         pd ("SWARN: getVirtualDispatcher (\"\(name)\") reached Wrapped on class \(self)")
         return nil
     }
