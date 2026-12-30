@@ -71,4 +71,19 @@ final class EngineTests {
 
         assertNotNil(sceneTree.root, "SceneTree should expose the root window")
     }
+
+    public func testGodotVersionMatchesEngineVersionInfo() {
+        let info = Engine.getVersionInfo()
+        guard let major = info["major"].flatMap({ Int.fromVariant($0) }),
+              let minor = info["minor"].flatMap({ Int.fromVariant($0) }),
+              let patch = info["patch"].flatMap({ Int.fromVariant($0) }) else {
+            fail("Engine.getVersionInfo() did not contain major/minor/patch")
+            return
+        }
+
+        assertEqual(Int(godotVersion.major), major, "godotVersion.major must match Engine.getVersionInfo()")
+        assertEqual(Int(godotVersion.minor), minor, "godotVersion.minor must match Engine.getVersionInfo()")
+        assertEqual(Int(godotVersion.patch), patch, "godotVersion.patch must match Engine.getVersionInfo()")
+        assertTrue(godotVersion >= .v4_4, "Detected Godot version should be at least 4.4")
+    }
 }

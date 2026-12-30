@@ -753,10 +753,15 @@ var duplicateClassNameDetected: (_ name: StringName, _ type: Object.Type) -> Voi
 func register<T: Object>(type name: StringName, parent: StringName, type: T.Type) {
     var nameContent = name.content
 
-    // The classdb_get_class_tag function is documented to return “a pointer uniquely identifying the given built-in class”. As of Godot 4.2.2, it also returns non-nil for types registered by extensions. If Godot is changed in the future to return nil for extension types, this will simply stop detecting duplicate class names. It won't break valid code.
-
-    let existingClassTag = gi.classdb_get_class_tag(&nameContent)
-    if existingClassTag != nil {
+    let alreadyRegistered: Bool
+    if gi.godotVersion >= .v4_7 {
+        // Godot 4.7+ registers the ClassDB singleton before `.core` extensions run.
+        alreadyRegistered = ClassDB.classExists(class: name)
+    } else {
+        // Godot 4.4–4.6: ClassDB is not available at `.core`, so use the required class tag lookup.
+        alreadyRegistered = gi.classdb_get_class_tag!(&nameContent) != nil
+    }
+    if alreadyRegistered {
         duplicateClassNameDetected(name, type)
         // Godot rejects the class, so initializing its @Callable methods and properties would
         // send registrations for a class this extension does not own. Do not record it as ours.
@@ -1339,12 +1344,63 @@ public func isFrameworkWrapper(_ type: Wrapped.Type) -> Bool {
     String(describing: type) == type.godotClassName.description
 }
 
-private func isNativeRefCounted(_ nativeHandle: GodotNativeObjectPointer) -> Bool {
-    var refCountedClass = RefCounted.godotClassName.content
-    guard let classTag = gi.classdb_get_class_tag(&refCountedClass) else {
-        return false
+#if !SWIFTGODOT_WITH_MULTI_PROCESS
+private let objectIsClassBindLock = NIOLock()
+private var cachedObjectIsClassBind: (generation: UInt16, hash: Int64, bind: GDExtensionMethodBindPtr)? = nil
+#endif
+
+private func resolveObjectIsClassBind(hash: Int64) -> GDExtensionMethodBindPtr {
+    #if !SWIFTGODOT_WITH_MULTI_PROCESS
+    let currentGeneration = swiftGodotLibraryGeneration
+    if let cached = objectIsClassBindLock.withLock({ cachedObjectIsClassBind }),
+       cached.generation == currentGeneration,
+       cached.hash == hash {
+        return cached.bind
     }
-    return gi.object_cast_to(nativeHandle, classTag) != nil
+    #endif
+    var className = FastStringName("Object")
+    var methodName = FastStringName("is_class")
+    guard let bind = withUnsafePointer(to: &className.content, { classPtr in
+        withUnsafePointer(to: &methodName.content) { methodPtr in
+            gi.classdb_get_method_bind(classPtr, methodPtr, hash)
+        }
+    }) else {
+        fatalError("SwiftGodot: Object.is_class (hash \(hash)) is not available in the running Godot (\(gi.godotVersion))")
+    }
+    #if !SWIFTGODOT_WITH_MULTI_PROCESS
+    objectIsClassBindLock.withLockVoid {
+        cachedObjectIsClassBind = (currentGeneration, hash, bind)
+    }
+    #endif
+    return bind
+}
+
+/// Checks `Object.is_class` using the method-bind hash for the running Godot version,
+/// avoiding both the deprecated `object_cast_to` interface and Godot's `ERR_PRINT` on unknown hashes.
+func objectIsClass(_ nativeHandle: GodotNativeObjectPointer, _ className: StringName) -> Bool {
+    var result = false
+    if gi.godotVersion >= .v4_7 {
+        // Godot 4.7+: Object.is_class(StringName) -> hash 2619796661
+        let bind = resolveObjectIsClassBind(hash: 2619796661)
+        var copy = className
+        withUnsafePointer(to: &copy.content) { ptr in
+            var arg: UnsafeRawPointer? = UnsafeRawPointer(ptr)
+            gi.object_method_bind_ptrcall(bind, nativeHandle, &arg, &result)
+        }
+    } else {
+        // Godot 4.4–4.6: Object.is_class(String) -> hash 3927539163
+        let bind = resolveObjectIsClassBind(hash: 3927539163)
+        var str = GString(className.description)
+        withUnsafePointer(to: &str.content) { ptr in
+            var arg: UnsafeRawPointer? = UnsafeRawPointer(ptr)
+            gi.object_method_bind_ptrcall(bind, nativeHandle, &arg, &result)
+        }
+    }
+    return result
+}
+
+private func isNativeRefCounted(_ nativeHandle: GodotNativeObjectPointer) -> Bool {
+    objectIsClass(nativeHandle, RefCounted.godotClassName)
 }
 
 private func releaseUnadoptedReturn<T: Object>(
@@ -1424,12 +1480,9 @@ func createSwiftObject<T: Object>(nativeHandle: GodotNativeObjectPointer) -> T? 
         if ClassDB.isParentClass(nativeClass, inherits: T.godotClassName) {
             return T(InitContext(handle: nativeHandle, origin: .godot))
         }
-        if !ClassDB.classExists(class: nativeClass) {
-            var requestedClass = T.godotClassName.content
-            if let classTag = gi.classdb_get_class_tag(&requestedClass),
-               gi.object_cast_to(nativeHandle, classTag) != nil {
-                return T(InitContext(handle: nativeHandle, origin: .godot))
-            }
+        if !ClassDB.classExists(class: nativeClass),
+           objectIsClass(nativeHandle, T.godotClassName) {
+            return T(InitContext(handle: nativeHandle, origin: .godot))
         }
     }
 
@@ -1488,12 +1541,9 @@ public func getOrInitSwiftObject<T: Object>(nativeHandle: GodotNativeObjectPoint
     if isFrameworkWrapper(T.self) {
         let nativeClass = StringName(className)
         var matches = ClassDB.isParentClass(nativeClass, inherits: T.godotClassName)
-        if !matches, !ClassDB.classExists(class: nativeClass) {
-            var requestedClass = T.godotClassName.content
-            if let classTag = gi.classdb_get_class_tag(&requestedClass),
-               gi.object_cast_to(nativeHandle, classTag) != nil {
-                matches = true
-            }
+        if !matches, !ClassDB.classExists(class: nativeClass),
+           objectIsClass(nativeHandle, T.godotClassName) {
+            matches = true
         }
         if matches {
             let result = T(InitContext(handle: nativeHandle, origin: .godot))
@@ -2126,7 +2176,7 @@ struct CallableWrapper {
         let wrapperPtr = UnsafeMutablePointer<Self>.allocate(capacity: 1)
         wrapperPtr.initialize(to: Self(function: function, identity: identity))
 
-        var cci = GDExtensionCallableCustomInfo(
+        var cci = GDExtensionCallableCustomInfo2(
             callable_userdata: wrapperPtr,
             token: extensionInterface.getLibrary(),
             object_id: 0,
@@ -2136,14 +2186,15 @@ struct CallableWrapper {
             hash_func: nil,
             equal_func: nil,
             less_than_func: nil,
-            to_string_func: nil)
+            to_string_func: nil,
+            get_argument_count_func: nil)
         if identity != nil {
             cci.hash_func = callableWrapperIdentityHash
             cci.equal_func = callableWrapperIdentityEqual
             cci.less_than_func = callableWrapperIdentityLessThan
         }
         var content: Callable.ContentType = Callable.zero
-        gi.callable_custom_create(&content, &cci);
+        gi.callable_custom_create2(&content, &cci)
         return content
     }
 }
