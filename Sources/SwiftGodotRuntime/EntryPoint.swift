@@ -333,6 +333,24 @@ func toCallErrorType(_ godotCallError: GDExtensionCallErrorType) -> CallErrorTyp
     }
 }
 
+@_spi(SwiftGodotRuntimePrivate)
+public enum ClassRegistrationInterface {
+    /// Godot 4.7+: `GDExtensionClassCreationInfo6` (`CreateInstance3`, `GetVirtual2`, `FreePropertyList2`).
+    case v6(GDExtensionInterfaceClassdbRegisterExtensionClass6)
+    /// Godot 4.5–4.6: `GDExtensionClassCreationInfo5` (`CreateInstance2`, `GetVirtual2`, `FreePropertyList2`).
+    case v5(GDExtensionInterfaceClassdbRegisterExtensionClass5)
+    /// Godot 4.4: `GDExtensionClassCreationInfo4` (`CreateInstance2`, `GetVirtual2`, `FreePropertyList2`).
+    case v4(GDExtensionInterfaceClassdbRegisterExtensionClass4)
+}
+
+@_spi(SwiftGodotRuntimePrivate)
+public enum ObjectConstructionInterface {
+    /// Godot 4.7+: `RefCounted` arrives with claimed ref (`count=1, count_init=0`); caller sends `NOTIFICATION_POSTINITIALIZE`.
+    case v3(GDExtensionInterfaceClassdbConstructObject3)
+    /// Godot 4.4–4.6: `RefCounted` arrives with unclaimed initial ref (`count=1, count_init=1`); caller sends `NOTIFICATION_POSTINITIALIZE`.
+    case v2(GDExtensionInterfaceClassdbConstructObject2)
+}
+
 @_spi(SwiftGodotRuntimePrivate) public struct GodotInterface {
     public let  godotVersion: GodotVersion
 
@@ -348,11 +366,11 @@ func toCallErrorType(_ godotCallError: GDExtensionCallErrorType) -> CallErrorTyp
 
     public let  get_native_struct_size: GDExtensionInterfaceGetNativeStructSize
 
-    public let  classdb_construct_object: GDExtensionInterfaceClassdbConstructObject
+    public let  classdb_construct_object: ObjectConstructionInterface
     public let  classdb_get_method_bind: GDExtensionInterfaceClassdbGetMethodBind
     /// Populated on Godot 4.4–4.6 only; `nil` on Godot 4.7+ (where `ClassDB.classExists` works at all levels).
     public let  classdb_get_class_tag: GDExtensionInterfaceClassdbGetClassTag?
-    public let  classdb_register_extension_class: GDExtensionInterfaceClassdbRegisterExtensionClass2
+    public let  classdb_register_extension_class: ClassRegistrationInterface
     public let  classdb_register_extension_class_signal: GDExtensionInterfaceClassdbRegisterExtensionClassSignal
     public let  classdb_register_extension_class_method: GDExtensionInterfaceClassdbRegisterExtensionClassMethod
     public let  classdb_register_extension_class_property: GDExtensionInterfaceClassdbRegisterExtensionClassProperty
@@ -485,12 +503,18 @@ func toCallErrorType(_ godotCallError: GDExtensionCallErrorType) -> CallErrorTyp
 @_spi(SwiftGodotRuntimePrivate)
 public enum GodotInterfaceLoadError: Error, Equatable, CustomStringConvertible {
     case missingVersionFunction
+    case missingClassRegistrationFunction
+    case missingObjectConstructionFunction
     case missingFunction(String)
 
     public var description: String {
         switch self {
         case .missingVersionFunction:
             return "Can not load get_godot_version2 or get_godot_version from Godot's interface"
+        case .missingClassRegistrationFunction:
+            return "Can not load classdb_register_extension_class6, 5, or 4 from Godot's interface (Godot 4.4+ is required)"
+        case .missingObjectConstructionFunction:
+            return "Can not load classdb_construct_object3 or 2 from Godot's interface (Godot 4.4+ is required)"
         case .missingFunction(let name):
             return "Can not load method \(name) from Godot's interface"
         }
@@ -534,6 +558,29 @@ public func resolveGodotInterface(
     let classdbGetClassTag: GDExtensionInterfaceClassdbGetClassTag? =
         godotVersion < .v4_7 ? try load("classdb_get_class_tag") : nil
 
+    let classRegistration: ClassRegistrationInterface
+    if godotVersion >= .v4_7,
+       let fn: GDExtensionInterfaceClassdbRegisterExtensionClass6 = loadOptional("classdb_register_extension_class6") {
+        classRegistration = .v6(fn)
+    } else if godotVersion >= .v4_5,
+              let fn: GDExtensionInterfaceClassdbRegisterExtensionClass5 = loadOptional("classdb_register_extension_class5") {
+        classRegistration = .v5(fn)
+    } else if let fn: GDExtensionInterfaceClassdbRegisterExtensionClass4 = loadOptional("classdb_register_extension_class4") {
+        classRegistration = .v4(fn)
+    } else {
+        throw GodotInterfaceLoadError.missingClassRegistrationFunction
+    }
+
+    let objectConstruction: ObjectConstructionInterface
+    if godotVersion >= .v4_7,
+       let fn: GDExtensionInterfaceClassdbConstructObject3 = loadOptional("classdb_construct_object3") {
+        objectConstruction = .v3(fn)
+    } else if let fn: GDExtensionInterfaceClassdbConstructObject2 = loadOptional("classdb_construct_object2") {
+        objectConstruction = .v2(fn)
+    } else {
+        throw GodotInterfaceLoadError.missingObjectConstructionFunction
+    }
+
     return GodotInterface(
         godotVersion: godotVersion,
 
@@ -550,11 +597,11 @@ public func resolveGodotInterface(
 
         get_native_struct_size: try load("get_native_struct_size"),
 
-        classdb_construct_object: try load("classdb_construct_object"),
+        classdb_construct_object: objectConstruction,
         classdb_get_method_bind: try load("classdb_get_method_bind"),
         classdb_get_class_tag: classdbGetClassTag,
 
-        classdb_register_extension_class: try load("classdb_register_extension_class2"),
+        classdb_register_extension_class: classRegistration,
         classdb_register_extension_class_signal: try load("classdb_register_extension_class_signal"),
         classdb_register_extension_class_method: try load("classdb_register_extension_class_method"),
         classdb_register_extension_class_property: try load("classdb_register_extension_class_property"),
@@ -644,7 +691,7 @@ public func resolveGodotInterface(
         get_library_path: try load("get_library_path"),
         editor_help_load_xml_from_utf8_chars: loadOptional("editor_help_load_xml_from_utf8_chars"),
         editor_help_load_xml_from_utf8_chars_and_len: loadOptional("editor_help_load_xml_from_utf8_chars_and_len"),
-        register_main_loop_callbacks: loadOptional("register_main_loop_callbacks")
+        register_main_loop_callbacks: godotVersion >= .v4_5 ? loadOptional("register_main_loop_callbacks") : nil
     )
 }
 

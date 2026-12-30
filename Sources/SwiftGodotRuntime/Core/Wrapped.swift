@@ -113,16 +113,101 @@ public typealias GodotNativeObjectPointer = UnsafeMutableRawPointer
 public struct InitContext {
     let handle: GodotNativeObjectPointer
     let origin: InitOrigin
+    /// True when `handle` already carries Swift's claimed initial reference
+    /// (constructed via Godot 4.7+'s `classdb_construct_object3`, where `count=1, count_init=0`).
+    let ownsInitialReference: Bool
+    /// True when `Wrapped.init` / `RefCounted.init` must send `NOTIFICATION_POSTINITIALIZE`
+    /// (used by ``createObject(className:)``).
+    let notifyPostinitialize: Bool
+
+    init(
+        handle: GodotNativeObjectPointer,
+        origin: InitOrigin,
+        ownsInitialReference: Bool = false,
+        notifyPostinitialize: Bool = false
+    ) {
+        self.handle = handle
+        self.origin = origin
+        self.ownsInitialReference = ownsInitialReference
+        self.notifyPostinitialize = notifyPostinitialize
+    }
+
+    var takesInitialReference: Bool {
+        origin.takesInitialReference && !ownsInitialReference
+    }
 
     /// Creates a new object of the specified className and returns an InitContext that you can
     /// use to call your constructor
     public static func createObject(className: StringName) -> InitContext? {
-        var copy = className
-        guard let nativeHandle = gi.classdb_construct_object(&copy.content) else {
+        guard let constructed = constructNativeObject(className: className) else {
             return nil
         }
-        return InitContext(handle: nativeHandle, origin: .swift)
+        return InitContext(
+            handle: constructed.handle,
+            origin: .swift,
+            ownsInitialReference: constructed.ownsInitialReference,
+            notifyPostinitialize: true
+        )
     }
+}
+
+private func constructNativeObject(className: StringName) -> (handle: GodotNativeObjectPointer, ownsInitialReference: Bool)? {
+    var copy = className
+    switch gi.classdb_construct_object {
+    case .v3(let fn):
+        guard let handle = fn(&copy.content) else { return nil }
+        return (handle, ownsInitialReference: true)
+    case .v2(let fn):
+        guard let handle = fn(&copy.content) else { return nil }
+        return (handle, ownsInitialReference: false)
+    }
+}
+
+func _notifyPostinitialize(_ object: Wrapped) {
+    if let obj = object as? Object {
+        obj.notification(what: Int32(Object.notificationPostinitialize), reversed: false)
+    }
+}
+
+/// Owns a property-list C buffer and the `PropertyInfoStorage` backing its strings.
+/// Automatically frees its buffer on `deinit`, so early returns in `Wrapped.deinit`
+/// can never leak property-list memory.
+final class PropertyListSnapshot {
+    let storage: [PropertyInfoStorage]
+    let buffer: UnsafeMutableBufferPointer<GDExtensionPropertyInfo>
+
+    init(storage: [PropertyInfoStorage], buffer: UnsafeMutableBufferPointer<GDExtensionPropertyInfo>) {
+        self.storage = storage
+        self.buffer = buffer
+    }
+
+    deinit {
+        buffer.deinitialize()
+        buffer.deallocate()
+    }
+}
+
+#if DEBUG
+private let skippedVirtualOverrideLock = NIOLock()
+private var skippedVirtualOverrideWarnings = Set<String>()
+#endif
+
+@_spi(SwiftGodotRuntimePrivate)
+public func _warnSkippedVirtualOverride(
+    className: String,
+    methodName: String,
+    expectedHash: UInt32,
+    actualHash: UInt32
+) {
+    #if DEBUG
+    let key = "\(className).\(methodName)#\(actualHash)"
+    let shouldWarn = skippedVirtualOverrideLock.withLock {
+        skippedVirtualOverrideWarnings.insert(key).inserted
+    }
+    if shouldWarn {
+        GD.pushWarning("SwiftGodot: skipping virtual override \(className).\(methodName) because the running Godot (\(godotVersion)) passed signature hash \(actualHash), expected \(expectedHash)")
+    }
+    #endif
 }
 
 ///
@@ -212,10 +297,10 @@ open class Wrapped: Equatable, Identifiable, Hashable {
     public static var deferred: Callable? = nil
     #endif
 
-    // These exist to hold references to property list objects that are passed back to Godot,
-    // but we retain ownership until `propertyListFreeFunc` is invoked, or the class is deinit'ed.
-    public var propertyListStorageCache: [PropertyInfoStorage]? = nil
-    public var propertyListPropInfoCache: [GDExtensionPropertyInfo]? = nil
+    // Active property-list snapshots returned to Godot, keyed by buffer pointer so overlapping
+    // `_getPropertyList` calls never free an earlier snapshot prematurely, and released
+    // automatically by `PropertyListSnapshot.deinit` on every `Wrapped.deinit` return path.
+    var activePropertyLists: [UnsafePointer<GDExtensionPropertyInfo>: PropertyListSnapshot] = [:]
     
     /// Conformance to Identifiable by using the native handle to the object
     public var id: Int { Int (bitPattern: handle) }
@@ -253,8 +338,8 @@ open class Wrapped: Equatable, Identifiable, Hashable {
     public static func attemptToUseObjectFreedByGodot() {
         fatalError ("Wrapped.handle was nil, which indicates the object was cleared by Godot")
     }
-    @_spi(SwiftGodotRuntimePrivate) open class func getVirtualDispatcher(name: StringName) ->  GDExtensionClassCallVirtual? {
-        pd ("SWARN: getVirtualDispatcher (\"\(name)\") reached Wrapped on class \(self)")
+    @_spi(SwiftGodotRuntimePrivate) open class func getVirtualDispatcher(name: StringName, hash: UInt32) -> GDExtensionClassCallVirtual? {
+        pd ("SWARN: getVirtualDispatcher (\"\(name)\", hash: \(hash)) reached Wrapped on class \(self)")
         return nil
     }
 
@@ -334,8 +419,6 @@ open class Wrapped: Equatable, Identifiable, Hashable {
                 }
             }
         }
-        propertyListStorageCache = nil
-        propertyListPropInfoCache = nil
         extensionInterface.objectDeinited(object: self)
     }
     #if SWIFTGODOT_WITH_MULTI_PROCESS
@@ -491,6 +574,9 @@ open class Wrapped: Equatable, Identifiable, Hashable {
         domainId = extensionInterface.getCurrenDomain()
         extensionInterface.objectInited(object: self)
         bindSwiftObject(self, context)
+        if context.notifyPostinitialize && !(self is RefCounted) {
+            _notifyPostinitialize(self)
+        }
     }
     
     /// This property indicates if the instance is valid or not.
@@ -554,11 +640,17 @@ open class Wrapped: Equatable, Identifiable, Hashable {
 public extension _GodotBridgeable where Self: Wrapped {
     /// Initialize a new object.
     init() {
-        guard let nativeHandle = gi.classdb_construct_object(&Self.godotClassName.content) else {
+        guard let constructed = constructNativeObject(className: Self.godotClassName) else {
             fatalError("SWIFT: It was not possible to construct a \(Self.godotClassName.description)")
         }
-       
-        self.init(InitContext(handle: nativeHandle, origin: .swift))
+
+        self.init(InitContext(
+            handle: constructed.handle,
+            origin: .swift,
+            ownsInitialReference: constructed.ownsInitialReference,
+            notifyPostinitialize: false
+        ))
+        _notifyPostinitialize(self)
     }
     
     /// Delicate API.
@@ -580,12 +672,25 @@ func bindSwiftObject(_ object: some Wrapped, _ context: InitContext) {
         fatalError ("Attempting to create a RefCounted wrapper to an object that is not referenced")
     }
 
+    // When Swift adopts the initial claimed reference from `classdb_construct_object3`
+    // (`ownsInitialReference == true`), `RefCounted.init` skips `initRef()`, so the reference
+    // callback will not run to weaken the wrapper. Start weak when Swift holds the only reference
+    // so `MyRes()` and `InitContext.createObject` do not leak.
+    let initialStrong: Bool
+    if context.ownsInitialReference,
+       let refCounted = object as? RefCounted,
+       refCounted.getReferenceCount() <= 1 {
+        initialStrong = false
+    } else {
+        initialStrong = true
+    }
+
     // Godot can keep objects alive even after our last wrapper has died. When it does, it still has that wrapper's
     // reference as its binding. Therefore, we need to reuse that binding. (see `WrappedReference.rebind`).
     var reboundDeadUserType = false
     let reference: WrappedReference = tableLock.withLock {
         guard let handle = object.handle else {
-            return WrappedReference(object, strong: true)
+            return WrappedReference(object, strong: initialStrong)
         }
         // Read the entry directly from the global table. A local copy of the dictionary makes the
         // insert below copy all the storage (copy-on-write).
@@ -594,10 +699,10 @@ func bindSwiftObject(_ object: some Wrapped, _ context: InitContext) {
             if !frameworkType {
                 reboundDeadUserType = true
             }
-            existing.rebind(object, strong: true)
+            existing.rebind(object, strong: initialStrong)
             return existing
         }
-        let reference = WrappedReference(object, strong: true)
+        let reference = WrappedReference(object, strong: initialStrong)
         if frameworkType {
             liveFrameworkObjects[handle] = reference
         } else {
@@ -768,40 +873,76 @@ func register<T: Object>(type name: StringName, parent: StringName, type: T.Type
         return
     }
 
-    func getVirtual(_ userData: UnsafeMutableRawPointer?, _ name: GDExtensionConstStringNamePtr?) ->  GDExtensionClassCallVirtual? {
+    func getVirtual2(_ userData: UnsafeMutableRawPointer?, _ name: GDExtensionConstStringNamePtr?, _ hash: UInt32) -> GDExtensionClassCallVirtual? {
         let typeAny = Unmanaged<AnyObject>.fromOpaque(userData!).takeUnretainedValue()
-        guard let type  = typeAny as? Object.Type else {
+        guard let type = typeAny as? Object.Type else {
             pd ("The wrapped value did not contain a type: \(typeAny)")
             return nil
         }
-        return type.getVirtualDispatcher(name: StringName (fromPtr: name))
+        return type.getVirtualDispatcher(name: StringName (fromPtr: name), hash: hash)
     }
-    
-    var info = GDExtensionClassCreationInfo2 ()
-    info.create_instance_func = createFunc(_:)
-    info.free_instance_func = freeFunc(_:_:)
-    info.get_virtual_func = getVirtual
-    info.notification_func = notificationFunc
-    info.recreate_instance_func = recreateFunc
-    info.validate_property_func = validatePropertyFunc
-    info.get_property_list_func = propertyListFunc
-    info.free_property_list_func = propertyListFreeFunc
-    info.set_func = setFunc
-    info.get_func = getFunc
-    info.property_can_revert_func = canRevertFunc
-    info.property_get_revert_func = getRevertFunc
-    info.is_exposed = 1
-    
+
     // `type`, not `T.self`: when registration is driven from an array of metatypes - as
     // `#initSwiftExtension(types:)` and the entry-point generator do - `T` binds to the array's
     // static element type, so `T.self` would record every class as `Object`.
     userTypes[name.description] = type
 
-    
     let retained = Unmanaged<AnyObject>.passRetained(type as AnyObject)
-    info.class_userdata = retained.toOpaque()
-    
-    gi.classdb_register_extension_class(extensionInterface.getLibrary(), &nameContent, &parent.content, &info)
+    let classUserData = retained.toOpaque()
+
+    switch gi.classdb_register_extension_class {
+    case .v6(let registerFn):
+        var info = GDExtensionClassCreationInfo6()
+        info.create_instance_func = createFunc3(_:_:)
+        info.free_instance_func = freeFunc(_:_:)
+        info.get_virtual_func = getVirtual2
+        info.notification_func = notificationFunc
+        info.recreate_instance_func = recreateFunc
+        info.validate_property_func = validatePropertyFunc
+        info.get_property_list_func = propertyListFunc
+        info.free_property_list_func = propertyListFreeFunc2
+        info.set_func = setFunc
+        info.get_func = getFunc
+        info.property_can_revert_func = canRevertFunc
+        info.property_get_revert_func = getRevertFunc
+        info.is_exposed = 1
+        info.class_userdata = classUserData
+        registerFn(extensionInterface.getLibrary(), &nameContent, &parent.content, &info)
+    case .v5(let registerFn):
+        var info = GDExtensionClassCreationInfo5()
+        info.create_instance_func = createFunc2(_:_:)
+        info.free_instance_func = freeFunc(_:_:)
+        info.get_virtual_func = getVirtual2
+        info.notification_func = notificationFunc
+        info.recreate_instance_func = recreateFunc
+        info.validate_property_func = validatePropertyFunc
+        info.get_property_list_func = propertyListFunc
+        info.free_property_list_func = propertyListFreeFunc2
+        info.set_func = setFunc
+        info.get_func = getFunc
+        info.property_can_revert_func = canRevertFunc
+        info.property_get_revert_func = getRevertFunc
+        info.is_exposed = 1
+        info.class_userdata = classUserData
+        registerFn(extensionInterface.getLibrary(), &nameContent, &parent.content, &info)
+    case .v4(let registerFn):
+        var info = GDExtensionClassCreationInfo4()
+        info.create_instance_func = createFunc2(_:_:)
+        info.free_instance_func = freeFunc(_:_:)
+        info.get_virtual_func = getVirtual2
+        info.notification_func = notificationFunc
+        info.recreate_instance_func = recreateFunc
+        info.validate_property_func = validatePropertyFunc
+        info.get_property_list_func = propertyListFunc
+        info.free_property_list_func = propertyListFreeFunc2
+        info.set_func = setFunc
+        info.get_func = getFunc
+        info.property_can_revert_func = canRevertFunc
+        info.property_get_revert_func = getRevertFunc
+        info.is_exposed = 1
+        info.class_userdata = classUserData
+        registerFn(extensionInterface.getLibrary(), &nameContent, &parent.content, &info)
+    }
     EditorInterop.loadClassDocumentation(name: name.description, type: type)
     if var extensionInterface {
         if extensionInterface.classDBReady {
@@ -1570,42 +1711,87 @@ func unreferenceFunc(_ userData: UnsafeMutableRawPointer) {
     fatalError()
 }
 
-///
-/// This one is invoked by Godot when an instance of one of our types is created, and we need
-/// to instantiate it.   Notice that this is different that direct instantiation from our API
-func createFunc(_ userData: UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer? {
-    //print ("SWIFT: Creating object userData:\(String(describing: userData))")
+/// Invoked by Godot 4.7+ (`GDExtensionClassCreateInstance3`) when instantiating one of our
+/// registered types. For `RefCounted` subclasses, Godot expects the returned object to carry
+/// an owned reference for ClassDB's caller in addition to the Swift wrapper's reference.
+func createFunc3(_ userData: UnsafeMutableRawPointer?, _ notifyPostinitialize: GDExtensionBool) -> UnsafeMutableRawPointer? {
     guard let userData else {
-        print ("SwiftGodot.createFunc: Got a nil userData")
+        print ("SwiftGodot.createFunc3: Got a nil userData")
         return nil
     }
-    
+
     let typeAny = Unmanaged<AnyObject>.fromOpaque(userData).takeUnretainedValue()
-    guard let type  = typeAny as? Wrapped.Type else {
-        print ("SwiftGodot.createFunc: The wrapped value did not contain a type: \(typeAny)")
+    guard let type = typeAny as? Wrapped.Type else {
+        print ("SwiftGodot.createFunc3: The wrapped value did not contain a type: \(typeAny)")
         return nil
     }
-    
-    guard let handle = gi.classdb_construct_object(&type.godotClassName.content) else {
+
+    guard let constructed = constructNativeObject(className: type.godotClassName) else {
         fatalError("SWIFT: It was not possible to construct a \(type.godotClassName.description)")
     }
 
-    #if SWIFTGODOT_WITH_MULTI_PROCESS
-    let object = type.init(InitContext(handle: handle, origin: .gdscript))
-    object.wrapper?.strongify()
-    #else
-    let object = type.init(InitContext(handle: handle, origin: .gdscript))
-    
-    // We are the createFunc, and we have no other owner to this object but ourselves
-    // we need to make this a strong reference, or it dies before we return
+    let object = type.init(InitContext(
+        handle: constructed.handle,
+        origin: .gdscript,
+        ownsInitialReference: constructed.ownsInitialReference,
+        notifyPostinitialize: false
+    ))
+
     guard let wrapper = object.wrapper else {
-        fatalError("SwiftGodot.createFunc: wrapper should have been created during binding")
+        fatalError("SwiftGodot.createFunc3: wrapper should have been created during binding")
     }
-    
+
+    if notifyPostinitialize != 0 {
+        _notifyPostinitialize(object)
+    }
+
+    // Hand ClassDB's caller its own reference in addition to the one Swift adopted.
+    if let refCounted = object as? RefCounted {
+        _ = refCounted.reference()
+    }
+
     wrapper.strongify()
-    #endif
-    
-    return handle
+    return constructed.handle
+}
+
+/// Invoked by Godot 4.4–4.6 (`GDExtensionClassCreateInstance2`) when instantiating one of our
+/// registered types. Godot's caller will call `init_ref()` after we return.
+func createFunc2(_ userData: UnsafeMutableRawPointer?, _ notifyPostinitialize: GDExtensionBool) -> UnsafeMutableRawPointer? {
+    guard let userData else {
+        print ("SwiftGodot.createFunc2: Got a nil userData")
+        return nil
+    }
+
+    let typeAny = Unmanaged<AnyObject>.fromOpaque(userData).takeUnretainedValue()
+    guard let type = typeAny as? Wrapped.Type else {
+        print ("SwiftGodot.createFunc2: The wrapped value did not contain a type: \(typeAny)")
+        return nil
+    }
+
+    guard let constructed = constructNativeObject(className: type.godotClassName) else {
+        fatalError("SWIFT: It was not possible to construct a \(type.godotClassName.description)")
+    }
+
+    let object = type.init(InitContext(
+        handle: constructed.handle,
+        origin: .gdscript,
+        ownsInitialReference: constructed.ownsInitialReference,
+        notifyPostinitialize: false
+    ))
+
+    guard let wrapper = object.wrapper else {
+        fatalError("SwiftGodot.createFunc2: wrapper should have been created during binding")
+    }
+
+    // Deliver POSTINITIALIZE before strongifying: if `_notification` makes and drops a
+    // temporary `Variant(self)` (1 -> 2 -> 1), the reference callback weakens `wrapper`,
+    // which would undo an earlier `strongify()` and lose the Swift instance on return.
+    if notifyPostinitialize != 0 {
+        _notifyPostinitialize(object)
+    }
+
+    wrapper.strongify()
+    return constructed.handle
 }
 
 func recreateFunc(_ userData: UnsafeMutableRawPointer?, godotObjectHandle: UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer? {
@@ -1769,37 +1955,35 @@ func propertyListFunc(ptr: UnsafeMutableRawPointer?, countPtr: UnsafeMutablePoin
     let original = Unmanaged<WrappedReference>.fromOpaque(ptr).takeUnretainedValue()
     guard let instance = original.value else { return nil }
 
-    if let propertyList = instance._getPropertyList() {
+    if let propertyList = instance._getPropertyList(), !propertyList.isEmpty {
         let propertyListData = propertyList.map { $0.makeOwnedNativeStruct() }
-        // Save the PropertyInfoStorage objects so that Swift doesn't free them - these
-        // hold the backing reference for StringNames and other items we're about to return.
-        // Note: Godot is not expected to call this function multiple times without first calling the propertyListFreeFunc
-        // in between, so we can just overwrite whatever's already stored. We could assert that it's currently `nil` for
-        // extra safety?
-        instance.propertyListStorageCache = propertyListData.map { $0.0 }
-        
-        var gdPropInfo: [GDExtensionPropertyInfo] = .init()
-        // Ensure the elements have contiguous storage
-        gdPropInfo.reserveCapacity(propertyListData.count)
-        gdPropInfo.append(contentsOf: propertyListData.map{  $0.1 })
-        instance.propertyListPropInfoCache = gdPropInfo
+        let storage = propertyListData.map { $0.0 }
+        let buffer = UnsafeMutableBufferPointer<GDExtensionPropertyInfo>.allocate(capacity: propertyListData.count)
+        for (index, item) in propertyListData.enumerated() {
+            buffer.initializeElement(at: index, to: item.1)
+        }
+        let basePtr = UnsafePointer(buffer.baseAddress!)
+        instance.activePropertyLists[basePtr] = PropertyListSnapshot(storage: storage, buffer: buffer)
 
         countPtr?.pointee = UInt32(propertyListData.count)
-        return UnsafePointer<GDExtensionPropertyInfo>(gdPropInfo)
+        return basePtr
     }
-    
+
     countPtr?.pointee = 0
     return nil
 }
 
-/// Frees previously cached propertly list information because Godot is finished with it.
-func propertyListFreeFunc(ptr: UnsafeMutableRawPointer?, list: UnsafePointer<GDExtensionPropertyInfo>?)
-{
-    guard let ptr else { return }
+/// Frees a property-list snapshot returned by `propertyListFunc`.
+func propertyListFreeFunc2(
+    ptr: UnsafeMutableRawPointer?,
+    list: UnsafePointer<GDExtensionPropertyInfo>?,
+    count: UInt32
+) {
+    // Godot may invoke the free callback even when `propertyListFunc` returned nil.
+    guard let ptr, let list else { return }
     let original = Unmanaged<WrappedReference>.fromOpaque(ptr).takeUnretainedValue()
     guard let instance = original.value else { return }
-    instance.propertyListStorageCache = nil
-    instance.propertyListPropInfoCache = nil
+    instance.activePropertyLists.removeValue(forKey: list)
 }
 
 /// Allows subclasses to override the behavior of `propertyCanRevert()` via our own `_propertyCanRevert()` function.

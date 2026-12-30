@@ -332,15 +332,24 @@ func generateMethods (_ p: Printer,
     }
     
     if virtuals.count > 0 {
-        p ("@_spi(SwiftGodotRuntimePrivate) open override class func getVirtualDispatcher(name: StringName) -> GDExtensionClassCallVirtual?"){
+        p ("@_spi(SwiftGodotRuntimePrivate) open override class func getVirtualDispatcher(name: StringName, hash: UInt32) -> GDExtensionClassCallVirtual?"){
             p ("guard implementedOverrides().contains(name) else { return nil }")
             p ("switch name.description") {
                 for name in virtuals.keys.sorted() {
+                    let (_, method) = virtuals[name]!
+                    let proxy = "_\(cdef.name)_proxy\(name)"
                     p ("case \"\(name)\":")
-                    p ("    return _\(cdef.name)_proxy\(name)")
+                    if let hash = method.hash {
+                        let expected = UInt32(truncatingIfNeeded: hash)
+                        p ("    if hash == \(expected) { return \(proxy) }")
+                        p ("    _warnSkippedVirtualOverride(className: \"\(cdef.name)\", methodName: \"\(name)\", expectedHash: \(expected), actualHash: hash)")
+                        p ("    return nil")
+                    } else {
+                        p ("    return \(proxy)")
+                    }
                 }
                 p ("default:")
-                p ("    return super.getVirtualDispatcher (name: name)")
+                p ("    return super.getVirtualDispatcher (name: name, hash: hash)")
             }
         }
     }
@@ -669,8 +678,11 @@ func processClass (cdef: JGodotExtensionAPIClass, outputDir: String?) async {
             public required init(_ context: InitContext) {
                 super.init(context)
 
-                if context.origin.takesInitialReference {
+                if context.takesInitialReference {
                     _ = initRef()
+                }
+                if context.notifyPostinitialize {
+                    _notifyPostinitialize(self)
                 }
             }
             """)
