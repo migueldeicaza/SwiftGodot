@@ -71,9 +71,10 @@ public func _registerPropertyWithGetterSetter(
     getterFunction: @escaping BridgedFunction,
     setterFunction: BridgedFunction?
 ) {
-    _registerMethod(className: className, name: getterName, flags: .default, returnValue: info, arguments: [], function: getterFunction)
+    let accessorInfo = info.accessorInfo
+    _registerMethod(className: className, name: getterName, flags: .default, returnValue: accessorInfo, arguments: [], function: getterFunction)
     if let setterFunction {
-        _registerMethod(className: className, name: setterName, flags: .default, returnValue: nil, arguments: [info], function: setterFunction)
+        _registerMethod(className: className, name: setterName, flags: .default, returnValue: nil, arguments: [accessorInfo], function: setterFunction)
     }
     _registerProperty(className: className, info: info, getter: getterName, setter: setterName)
 }

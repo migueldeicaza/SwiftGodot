@@ -76,6 +76,7 @@ public class TestRunnerNode: Node {
     private func runTestsAndReport() async {
         GD.print("=".repeated(60))
         GD.print("SwiftGodot Test Runner")
+        GD.print("Godot version: \(godotVersion) | Runtime mode: \(swiftGodotRuntimeIsMultiProcess ? "with_multi_process" : "single-process")")
         GD.print("=".repeated(60))
 
         let results = await runAllTests()

@@ -220,8 +220,9 @@ public class ClassInfo<T:Object> {
         getterFunction: @escaping (T) -> (borrowing Arguments) -> Variant?,
         setterFunction: @escaping (T) -> (borrowing Arguments) -> Variant?
     ) {
-        registerMethod(name: getterName, flags: .default, returnValue: info, arguments: [], function: getterFunction)
-        registerMethod(name: setterName, flags: .default, returnValue: nil, arguments: [info], function: setterFunction)
+        let accessorInfo = info.accessorInfo
+        registerMethod(name: getterName, flags: .default, returnValue: accessorInfo, arguments: [], function: getterFunction)
+        registerMethod(name: setterName, flags: .default, returnValue: nil, arguments: [accessorInfo], function: setterFunction)
         registerProperty(info, getter: getterName, setter: setterName)
     }
 }
@@ -242,6 +243,29 @@ public struct PropInfo: CustomDebugStringConvertible {
     public var hintStr: GString
     /// Describes how the property can be used.
     public var usage: PropertyUsageFlags
+
+    /// The hint for the getter and setter methods, when it is different from the hint of the property.
+    ///
+    /// Godot uses two formats for typed containers. `PackedScene` and the inspector read the property and
+    /// need ``PropertyHint/typeString``. GDScript reads the getter to find the static type, and needs
+    /// ``PropertyHint/arrayType`` or ``PropertyHint/dictionaryType``.
+    var accessorHint: (hint: PropertyHint, hintStr: GString)?
+
+    /// This information, as the getter must return it and the setter must accept it.
+    var accessorInfo: PropInfo {
+        guard let accessorHint else { return self }
+        var info = self
+        info.hint = accessorHint.hint
+        info.hintStr = accessorHint.hintStr
+        return info
+    }
+
+    /// Returns a copy that uses the hint in `signature` for the getter and setter methods.
+    func withAccessorHint(from signature: PropInfo) -> PropInfo {
+        var info = self
+        info.accessorHint = (signature.hint, signature.hintStr)
+        return info
+    }
     
     public init(propertyType: Variant.GType, propertyName: StringName, className: StringName, hint: PropertyHint, hintStr: GString, usage: PropertyUsageFlags) {
         self.propertyType = propertyType
