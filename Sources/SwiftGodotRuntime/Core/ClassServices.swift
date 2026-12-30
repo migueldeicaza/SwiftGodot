@@ -7,6 +7,37 @@
 
 import GDExtension
 
+/// Godot borrows method_userdata and provides no callback to free it.
+/// Keep the original typed allocation alive until its owning class is removed.
+struct MethodOwner: Hashable {
+    let library: GDExtensionClassLibraryPtr
+    // Use Godot's interned name identity, including for distinct Unicode spellings.
+    let className: StringName.ContentType
+
+    private static let lock = NIOLock()
+    nonisolated(unsafe) private static var cleanups: [MethodOwner: [() -> Void]] = [:]
+
+    func store<T>(_ value: T) -> UnsafeMutablePointer<T> {
+        let pointer = UnsafeMutablePointer<T>.allocate(capacity: 1)
+        pointer.initialize(to: value)
+        Self.lock.withLock {
+            Self.cleanups[self, default: []].append {
+                pointer.deinitialize(count: 1)
+                pointer.deallocate()
+            }
+        }
+        return pointer
+    }
+
+    func releaseMethods() {
+        // A captured object's deinit can reenter SwiftGodot.
+        let cleanups = Self.lock.withLock { Self.cleanups.removeValue(forKey: self) }
+        for cleanup in cleanups ?? [] {
+            cleanup()
+        }
+    }
+}
+
 /// Provides support to expose Swift methods and signals to the Godot runtime, making it callable
 /// from its runtime and scripting language.
 ///
@@ -143,9 +174,8 @@ public class ClassInfo<T:Object> {
             retInfo = returnValue.makeNativeStruct()
         }
         
-        // TODO: leaks, never deallocated
-        let userdata = UnsafeMutablePointer<FunctionInfo>.allocate(capacity: 1)
-        userdata.initialize(to: .init(function, retType: returnValue?.propertyType))
+        let owner = MethodOwner(library: extensionInterface.getLibrary(), className: self.name.content)
+        let userdata = owner.store(FunctionInfo(function, retType: returnValue?.propertyType))
         
         withUnsafeMutablePointer(to: &name.content) { namePtr in
             withUnsafeMutablePointer(to: &retInfo) { retInfoPtr in
@@ -164,7 +194,7 @@ public class ClassInfo<T:Object> {
                 default_argument_count: 0,
                 default_arguments: nil) // GDExtensionVariantPtr)
                 withUnsafePointer(to: &self.name.content) { namePtr in
-                    gi.classdb_register_extension_class_method (extensionInterface.getLibrary(), namePtr, &info)
+                    gi.classdb_register_extension_class_method (owner.library, namePtr, &info)
                 }
             }
         }
