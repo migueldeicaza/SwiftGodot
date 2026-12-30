@@ -190,6 +190,13 @@ public func swiftGodotShouldInitializeClass(type: AnyClass) -> Bool {
 /// for scenarios where SwiftGodot is being used with multiple active Godot runtimes in the same process
 public var swiftGodotLibraryGeneration: UInt16 = 0
 
+/// True when `SwiftGodotRuntime` was compiled with the `with_multi_process` trait.
+#if SWIFTGODOT_WITH_MULTI_PROCESS
+public let swiftGodotRuntimeIsMultiProcess = true
+#else
+public let swiftGodotRuntimeIsMultiProcess = false
+#endif
+
 var extensionInitCallbacks: [OpaquePointer: ((ExtensionInitializationLevel) -> Void)] = [:]
 var extensionDeInitCallbacks: [OpaquePointer: ((ExtensionInitializationLevel) -> Void)] = [:]
 
