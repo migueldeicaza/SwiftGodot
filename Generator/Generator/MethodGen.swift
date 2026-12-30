@@ -458,7 +458,6 @@ func generateMethod(_ p: Printer, method: MethodDefinition, className: String, c
     // Default method name
     var swiftMethodName: String = godotMethodToSwift (method.name)
     let staticAttribute = method.isStatic || asSingleton ? "static" : nil
-    let inlineAttribute: String?
     let documentationVisibilityAttribute: String?
     if let methodHash = method.optionalHash {
         // get_class and unreference are also called by Wrapped
@@ -481,16 +480,20 @@ func generateMethod(_ p: Printer, method: MethodDefinition, className: String, c
     }
 
     if !method.isVirtual {
-        // If this is an internal, and being reference by a property, hide it
         if usedMethods.contains (method.name) {
-            inlineAttribute = "@inline(__always)"
-            // Try to hide as much as possible, but we know that Godot child nodes will want to use these
-            // (DirectionalLight3D and Light3D) rely on this.
-            visibilityAttribute = method.name == "get_param" || method.name == "set_param" ? nil : "fileprivate"
+            // A property uses this method, so hide it. Clients inline the property and call this method,
+            // which makes it the only symbol that the library exports for the getter or the setter.
+            //
+            // Subclasses can also use the accessor of a parent class: the properties of `DirectionalLight3D`
+            // call `_Light3D_get_param`. This works only if both classes are in the same module, because
+            // `@usableFromInline` is internal. When the API is split into modules, keep such classes together
+            // (`Light3D` and its subclasses are all in the `threeD` list of CodeGeneratorPlugin), or make the
+            // accessor `public`. SPI is not sufficient: a public property that is emitted into the client
+            // cannot call an SPI method.
+            visibilityAttribute = "@usableFromInline"
             omitAllArgumentLabels = true
-            swiftMethodName = method.name
+            swiftMethodName = propertyAccessorName(className: className, methodName: method.name)
         } else {
-            inlineAttribute = nil
             visibilityAttribute = "public"
             omitAllArgumentLabels = false
         }
@@ -502,7 +505,6 @@ func generateMethod(_ p: Printer, method: MethodDefinition, className: String, c
         
         documentationVisibilityAttribute = nil
     } else {
-        inlineAttribute = nil
         // virtual overwrittable method
         finalAttribute = nil
         documentationVisibilityAttribute = "@_documentation(visibility: public)"
@@ -742,9 +744,6 @@ func generateMethod(_ p: Printer, method: MethodDefinition, className: String, c
         signatureArgs.append("_ arguments: Variant?...")
     }
     
-    if let inlineAttribute {
-        p(inlineAttribute)
-    }
     // Sadly, the parameters have no useful documentation
     doc(p, cdef, method.description)
     // Generate the method entry point
@@ -889,4 +888,10 @@ func generateMethod(_ p: Printer, method: MethodDefinition, className: String, c
         }
     }
     return registerVirtualMethodName
+}
+
+/// The name of the hidden method behind a generated property. Clients inline the property and
+/// call this method, so it is not `fileprivate`; the class name prevents clashes in subclasses.
+func propertyAccessorName(className: String, methodName: String) -> String {
+    "_\(className)_\(methodName)"
 }

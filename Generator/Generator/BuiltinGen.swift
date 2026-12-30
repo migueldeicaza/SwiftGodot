@@ -90,7 +90,7 @@ func generateBuiltinConstants (_ p: Printer,
         if constant.description != "" {
             doc (p, bc, constant.description)
         }
-        p ("public static var \(snakeToCamel(constant.name)): \(constant.type.swiftTypeName) { \(val) }")
+        p ("@_alwaysEmitIntoClient public static var \(snakeToCamel(constant.name)): \(constant.type.swiftTypeName) { \(val) }")
     }
 }
 
