@@ -74,7 +74,7 @@ struct SwiftGodotTestRunner {
         return process.terminationStatus
     }
 
-    /// Resolves a user-supplied Godot path (either a binary or a macOS `.app` bundle).
+    /// Resolves a user-supplied Godot: a binary, a macOS `.app` bundle, or the name of a command on PATH.
     static func resolveGodotPath(_ rawPath: String) -> String? {
         let fm = FileManager.default
         if fm.isExecutableFile(atPath: rawPath) {
@@ -86,6 +86,9 @@ struct SwiftGodotTestRunner {
         let bundleExecutable = (rawPath as NSString).appendingPathComponent("Contents/MacOS/Godot")
         if fm.isExecutableFile(atPath: bundleExecutable) {
             return bundleExecutable
+        }
+        if !rawPath.contains("/") && !rawPath.contains("\\") {
+            return findExecutable(rawPath)
         }
         return nil
     }

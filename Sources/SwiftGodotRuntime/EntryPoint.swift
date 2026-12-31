@@ -365,6 +365,11 @@ public enum ObjectConstructionInterface {
     public let  get_native_struct_size: GDExtensionInterfaceGetNativeStructSize
 
     public let  classdb_construct_object: ObjectConstructionInterface
+    /// The deprecated `classdb_construct_object`; `nil` when Godot was built with `deprecated=no`.
+    ///
+    /// It is the only construct function that runs the engine's full post-initialization, which makes the signal
+    /// mutex. `RefCounted` arrives with an unclaimed initial ref, as in ``ObjectConstructionInterface/v2(_:)``.
+    public let  classdb_construct_object_postinitialized: GDExtensionInterfaceClassdbConstructObject?
     public let  classdb_get_method_bind: GDExtensionInterfaceClassdbGetMethodBind
     /// Populated on Godot 4.5–4.6 only; `nil` on Godot 4.7+ (where `ClassDB.classExists` works at all levels).
     public let  classdb_get_class_tag: GDExtensionInterfaceClassdbGetClassTag?
@@ -589,6 +594,7 @@ public func resolveGodotInterface(
         get_native_struct_size: try load("get_native_struct_size"),
 
         classdb_construct_object: objectConstruction,
+        classdb_construct_object_postinitialized: loadOptional("classdb_construct_object"),
         classdb_get_method_bind: try load("classdb_get_method_bind"),
         classdb_get_class_tag: classdbGetClassTag,
 
