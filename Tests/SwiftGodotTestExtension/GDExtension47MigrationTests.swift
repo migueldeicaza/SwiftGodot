@@ -3,6 +3,7 @@
 //  SwiftGodotTestExtension
 //
 
+import Foundation
 import GDExtension
 import SwiftGodot
 @_spi(SwiftGodotRuntimePrivate) import SwiftGodotRuntime
@@ -148,6 +149,9 @@ final class DynamicPropertyListNode: Node {
 final class ReboundScriptResource: Resource {
     var marker: Int = 9001
 }
+
+/// Not registered with Godot, so Godot reports its objects as plain `RefCounted`.
+final class UnregisteredRefCounted: RefCounted {}
 
 // MARK: - Test Suite
 
@@ -317,6 +321,205 @@ final class GDExtension47MigrationTests {
             GD.isInstanceIdValid(id: instanceId),
             "ClassDB-instantiated RefCounted must be destroyed after both Variant and wrapper are released"
         )
+    }
+
+    /// Wraps an object again after its wrapper died, but before the deferred release runs. The new wrapper must
+    /// survive that release with a reference of its own, and must not leak.
+    public func testRewrappingBeforeDeferredReleaseBalancesReferences() {
+        func check(_ label: String, make: () -> RefCounted) {
+            var id: Int64 = 0
+            var nativeHandle: GodotNativeObjectPointer? = nil
+            do {
+                let first = make()
+                id = Int64(bitPattern: UInt64(first.getInstanceId()))
+                nativeHandle = first.handle
+            }
+            guard let nativeHandle, GD.isInstanceIdValid(id: id) else {
+                fail("\(label): the object must be alive until its deferred release")
+                return
+            }
+            do {
+                guard let again: RefCounted = getOrInitSwiftObject(nativeHandle: nativeHandle, ownership: .borrowed) else {
+                    fail("\(label): the object must be wrapped again before its deferred release")
+                    return
+                }
+                releasePendingObjects()
+                assertTrue(again.isValid, "\(label): the new wrapper must survive the release of the old one")
+                assertEqual(again.getReferenceCount(), 1, "\(label): only the new wrapper must hold a reference")
+                assertTrue(
+                    GD.instanceFromId(instanceId: id) === again,
+                    "\(label): a later lookup must return the new wrapper"
+                )
+            }
+            releasePendingObjects()
+            assertFalse(GD.isInstanceIdValid(id: id), "\(label): the object leaked")
+        }
+
+        check("framework type") { RefCounted() }
+        check("user type") { OwnershipTestResource() }
+    }
+
+    /// The recorded binding of an unregistered subclass is in the table of user types, but its new wrapper is a plain
+    /// framework type. The new wrapper must use the recorded binding, or Godot's callbacks go to the old one.
+    public func testRewrappingUnregisteredSubclassReusesBinding() {
+        var id: Int64 = 0
+        var nativeHandle: GodotNativeObjectPointer? = nil
+        do {
+            let first = UnregisteredRefCounted()
+            id = Int64(bitPattern: UInt64(first.getInstanceId()))
+            nativeHandle = first.handle
+        }
+        guard let nativeHandle, GD.isInstanceIdValid(id: id) else {
+            fail("The object must be alive until its deferred release")
+            return
+        }
+        do {
+            guard let again: RefCounted = getOrInitSwiftObject(nativeHandle: nativeHandle, ownership: .borrowed),
+                  let later: RefCounted = getOrInitSwiftObject(nativeHandle: nativeHandle, ownership: .borrowed) else {
+                fail("The object must be wrapped again before its deferred release")
+                return
+            }
+            assertTrue(later === again, "A later lookup must return the same wrapper")
+            releasePendingObjects()
+            assertEqual(again.getReferenceCount(), 1, "Only the new wrapper must hold a reference")
+        }
+        releasePendingObjects()
+        assertFalse(GD.isInstanceIdValid(id: id), "The object leaked")
+    }
+
+    /// Godot releases the instance data of a user type once, so a rebind must not retain its reference again.
+    public func testRewrappingUserTypeDoesNotLeakWrappedReference() {
+        #if DEBUG
+        weak var reference: WrappedReference? = nil
+        do {
+            var id: Int64 = 0
+            do {
+                let first = OwnershipTestResource()
+                id = Int64(bitPattern: UInt64(first.getInstanceId()))
+                reference = first.wrapper
+            }
+            do {
+                let again = GD.instanceFromId(instanceId: id) as? OwnershipTestResource
+                assertNotNil(again, "The object must be wrapped again before its deferred release")
+                assertTrue(again?.wrapper === reference, "The new wrapper must reuse the recorded reference")
+                releasePendingObjects()
+            }
+            releasePendingObjects()
+            assertFalse(GD.isInstanceIdValid(id: id), "The object leaked")
+        }
+        assertNil(reference, "The WrappedReference leaked")
+        #endif
+    }
+
+    /// Threads that find the same dead wrapper must all get one new wrapper.
+    public func testConcurrentRewrapsShareOneWrapper() {
+        // The default mode does not serialize the creation of wrappers.
+        guard swiftGodotRuntimeIsMultiProcess else { return }
+
+        func check(_ label: String, make: () -> RefCounted) {
+            for _ in 0..<200 {
+                var id: Int64 = 0
+                var nativeHandle: GodotNativeObjectPointer? = nil
+                do {
+                    let first = make()
+                    id = Int64(bitPattern: UInt64(first.getInstanceId()))
+                    nativeHandle = first.handle
+                }
+                guard let nativeHandle else {
+                    fail("\(label): the object must have a handle")
+                    return
+                }
+                do {
+                    let threads = 8
+                    var wrappers = [RefCounted?](repeating: nil, count: threads)
+                    wrappers.withUnsafeMutableBufferPointer { buffer in
+                        nonisolated(unsafe) let buffer = buffer
+                        nonisolated(unsafe) let nativeHandle = nativeHandle
+                        DispatchQueue.concurrentPerform(iterations: threads) { index in
+                            buffer[index] = getOrInitSwiftObject(nativeHandle: nativeHandle, ownership: .borrowed)
+                        }
+                    }
+                    guard let winner = wrappers[0], wrappers.allSatisfy({ $0 === winner }) else {
+                        fail("\(label): the threads got different wrappers")
+                        return
+                    }
+                    releasePendingObjects()
+                    assertEqual(winner.getReferenceCount(), 1, "\(label): only the shared wrapper must hold a reference")
+                }
+                releasePendingObjects()
+                assertFalse(GD.isInstanceIdValid(id: id), "\(label): the object leaked")
+            }
+        }
+
+        check("framework type") { RefCounted() }
+        check("user type") { OwnershipTestResource() }
+    }
+
+    /// An object whose count is already 0 is about to be destroyed, so it must not get a new wrapper.
+    public func testRewrappingUnreferencedObjectReturnsNil() {
+        guard swiftGodotRuntimeIsMultiProcess else { return }
+
+        var nativeHandle: GodotNativeObjectPointer? = nil
+        do {
+            let first = RefCounted()
+            nativeHandle = first.handle
+            // The live wrapper makes Godot keep the object, but the count is now 0.
+            first.unreference()
+        }
+        guard let nativeHandle else {
+            fail("The object must have a handle")
+            return
+        }
+        let again: RefCounted? = getOrInitSwiftObject(nativeHandle: nativeHandle, ownership: .borrowed)
+        assertNil(again, "An object without references must not be wrapped again")
+        gi.object_destroy(nativeHandle)
+    }
+
+    /// `GD.instanceFromId` returns a plain `Object`, so Godot transfers no reference. A new wrapper for a RefCounted
+    /// object must take its own, or the object has no owner after the other references go.
+    public func testPlainObjectReturnTakesReferenceForNewWrapper() {
+        // The object's old wrapper is dead and its release is pending.
+        for make in [{ RefCounted() }, { OwnershipTestResource() }] as [() -> RefCounted] {
+            var id: Int64 = 0
+            do {
+                id = Int64(bitPattern: UInt64(make().getInstanceId()))
+            }
+            do {
+                guard let again = GD.instanceFromId(instanceId: id) as? RefCounted else {
+                    fail("instanceFromId must return the object before its deferred release")
+                    return
+                }
+                releasePendingObjects()
+                assertEqual(again.getReferenceCount(), 1, "The new wrapper must hold its own reference")
+                assertTrue(GD.instanceFromId(instanceId: id) === again, "A later lookup must return the same wrapper")
+                assertEqual(again.getReferenceCount(), 1, "A lookup of an existing wrapper must not change the count")
+            }
+            releasePendingObjects()
+            assertFalse(GD.isInstanceIdValid(id: id), "The object leaked")
+        }
+
+        // The object never had a wrapper; only a Variant owns it.
+        var variant: Variant? = ClassDB.instantiate(class: "Resource")
+        var rawHandle: GodotNativeObjectPointer? = nil
+        if let v = variant {
+            Object.selfFromVariant(&rawHandle, &v.content)
+        }
+        guard let rawHandle else {
+            fail("Failed to extract the native handle from the Variant")
+            return
+        }
+        let id = Int64(bitPattern: UInt64(gi.object_get_instance_id(rawHandle)))
+        do {
+            guard let resource = GD.instanceFromId(instanceId: id) as? Resource else {
+                fail("instanceFromId must return the Resource")
+                return
+            }
+            assertEqual(resource.getReferenceCount(), 2, "The Variant and the wrapper must hold one reference each")
+            variant = nil
+            assertEqual(resource.getReferenceCount(), 1, "The wrapper's reference must survive the Variant")
+        }
+        releasePendingObjects()
+        assertFalse(GD.isInstanceIdValid(id: id), "The Resource leaked")
     }
 
     public func testBindScriptInstanceOnRefCountedBalancesReferences() {

@@ -45,16 +45,6 @@ public struct GodotVersion: Equatable, Comparable, Hashable, Sendable, CustomStr
         )
     }
 
-    init(_ raw: GDExtensionGodotVersion) {
-        self.init(
-            major: raw.major,
-            minor: raw.minor,
-            patch: raw.patch,
-            fullName: raw.string.map { String(cString: $0) } ?? ""
-        )
-    }
-
-    public static let v4_4 = GodotVersion(major: 4, minor: 4, patch: 0)
     public static let v4_5 = GodotVersion(major: 4, minor: 5, patch: 0)
     public static let v4_6 = GodotVersion(major: 4, minor: 6, patch: 0)
     public static let v4_7 = GodotVersion(major: 4, minor: 7, patch: 0)
