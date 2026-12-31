@@ -1590,10 +1590,20 @@ public func getOrInitSwiftObject<T: Object>(nativeHandle: GodotNativeObjectPoint
     }
 
     let reference = Unmanaged<WrappedReference>.fromOpaque(binding).takeUnretainedValue()
-    let object = reference.value
+    var object = reference.value
 
-    guard let exists = hasInstanceBinding?.items.popLast() else {
+    guard var exists = hasInstanceBinding?.items.popLast() else {
         fatalError("Corrupt has_instance_binding.")
+    }
+
+    if object == nil {
+        // The previous wrapper died, but Godot still keeps the object alive (usually because the wrapper's
+        // reference waits for the deferred release). Godot does not call `bindingCreate` again because the
+        // binding exists, so make a new wrapper here. `bindSwiftObject` points the recorded binding at it.
+        // It is a new wrapper for `handleReturnedObject`: the pending release belongs to the old one.
+        let created: Object? = createSwiftObject(nativeHandle: nativeHandle)
+        object = created
+        exists = false
     }
     handleReturnedObject(staticType: T.self, object: object, ownership: ownership, isExistingWrapper: exists)
 

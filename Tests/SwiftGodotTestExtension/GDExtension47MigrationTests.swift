@@ -319,6 +319,42 @@ final class GDExtension47MigrationTests {
         )
     }
 
+    /// Wraps an object again after its wrapper died, but before the deferred release runs. The new wrapper must
+    /// survive that release with a reference of its own, and must not leak.
+    public func testRewrappingBeforeDeferredReleaseBalancesReferences() {
+        func check(_ label: String, make: () -> RefCounted) {
+            var id: Int64 = 0
+            var nativeHandle: GodotNativeObjectPointer? = nil
+            do {
+                let first = make()
+                id = Int64(bitPattern: UInt64(first.getInstanceId()))
+                nativeHandle = first.handle
+            }
+            guard let nativeHandle, GD.isInstanceIdValid(id: id) else {
+                fail("\(label): the object must be alive until its deferred release")
+                return
+            }
+            do {
+                guard let again: RefCounted = getOrInitSwiftObject(nativeHandle: nativeHandle, ownership: .borrowed) else {
+                    fail("\(label): the object must be wrapped again before its deferred release")
+                    return
+                }
+                releasePendingObjects()
+                assertTrue(again.isValid, "\(label): the new wrapper must survive the release of the old one")
+                assertEqual(again.getReferenceCount(), 1, "\(label): only the new wrapper must hold a reference")
+                assertTrue(
+                    GD.instanceFromId(instanceId: id) === again,
+                    "\(label): a later lookup must return the new wrapper"
+                )
+            }
+            releasePendingObjects()
+            assertFalse(GD.isInstanceIdValid(id: id), "\(label): the object leaked")
+        }
+
+        check("framework type") { RefCounted() }
+        check("user type") { OwnershipTestResource() }
+    }
+
     public func testBindScriptInstanceOnRefCountedBalancesReferences() {
         var instanceId: Int64 = 0
         do {
