@@ -1421,8 +1421,9 @@ public enum ReturnedObjectOwnership {
 
     /// Godot returned an object pointer directly from the API return slot.
     ///
-    /// Swift should adopt this lifetime as-is. In particular, this path should
-    /// neither add a fresh native reference nor consume an extra owned `Ref<>`.
+    /// When the static type is `RefCounted`, the slot holds one owned reference for Swift to adopt.
+    /// For any other static type the slot is a raw pointer without a reference, so a new wrapper
+    /// for a `RefCounted` object must take its own.
     case godotApiReturn
 }
 
@@ -1431,7 +1432,8 @@ public enum ReturnedObjectOwnership {
 // - borrowed: Swift must acquire a native reference when creating the first wrapper.
 // - refWrapper: Godot returned an owned Ref<> wrapper that Swift must consume.
 // - godotApiReturn: Godot returned the object through a standard API return slot.
-//   A new wrapper adopts that reference. An existing wrapper releases it.
+//   For a Ref<> return, a new wrapper adopts that reference and an existing wrapper releases it.
+//   A plain Object return holds no reference, so a new wrapper must acquire one.
 //   A user-subclass Resource leaves ResourceCache when its wrapper dies, so a reload
 //   before the deferred flush does not reuse a native handle whose Swift state is gone.
 func handleReturnedObject<T: Wrapped>(
@@ -1445,9 +1447,15 @@ func handleReturnedObject<T: Wrapped>(
         // A `Ref<T>` return slot holds one owned reference for each call.
         // A new wrapper adopts that reference.
         // An existing wrapper has its own reference, so release the extra one.
-        guard isExistingWrapper, staticType is RefCounted.Type else {
+        guard staticType is RefCounted.Type else {
+            // A plain `Object` return slot is a raw pointer and holds no reference, so a new
+            // wrapper for a RefCounted object must take its own.
+            if !isExistingWrapper, let refCounted = object as? RefCounted {
+                refCounted.reference()
+            }
             return
         }
+        guard isExistingWrapper else { return }
         guard let refCounted = object as? RefCounted else {
             return
         }

@@ -355,6 +355,53 @@ final class GDExtension47MigrationTests {
         check("user type") { OwnershipTestResource() }
     }
 
+    /// `GD.instanceFromId` returns a plain `Object`, so Godot transfers no reference. A new wrapper for a RefCounted
+    /// object must take its own, or the object has no owner after the other references go.
+    public func testPlainObjectReturnTakesReferenceForNewWrapper() {
+        // The object's old wrapper is dead and its release is pending.
+        for make in [{ RefCounted() }, { OwnershipTestResource() }] as [() -> RefCounted] {
+            var id: Int64 = 0
+            do {
+                id = Int64(bitPattern: UInt64(make().getInstanceId()))
+            }
+            do {
+                guard let again = GD.instanceFromId(instanceId: id) as? RefCounted else {
+                    fail("instanceFromId must return the object before its deferred release")
+                    return
+                }
+                releasePendingObjects()
+                assertEqual(again.getReferenceCount(), 1, "The new wrapper must hold its own reference")
+                assertTrue(GD.instanceFromId(instanceId: id) === again, "A later lookup must return the same wrapper")
+                assertEqual(again.getReferenceCount(), 1, "A lookup of an existing wrapper must not change the count")
+            }
+            releasePendingObjects()
+            assertFalse(GD.isInstanceIdValid(id: id), "The object leaked")
+        }
+
+        // The object never had a wrapper; only a Variant owns it.
+        var variant: Variant? = ClassDB.instantiate(class: "Resource")
+        var rawHandle: GodotNativeObjectPointer? = nil
+        if let v = variant {
+            Object.selfFromVariant(&rawHandle, &v.content)
+        }
+        guard let rawHandle else {
+            fail("Failed to extract the native handle from the Variant")
+            return
+        }
+        let id = Int64(bitPattern: UInt64(gi.object_get_instance_id(rawHandle)))
+        do {
+            guard let resource = GD.instanceFromId(instanceId: id) as? Resource else {
+                fail("instanceFromId must return the Resource")
+                return
+            }
+            assertEqual(resource.getReferenceCount(), 2, "The Variant and the wrapper must hold one reference each")
+            variant = nil
+            assertEqual(resource.getReferenceCount(), 1, "The wrapper's reference must survive the Variant")
+        }
+        releasePendingObjects()
+        assertFalse(GD.isInstanceIdValid(id: id), "The Resource leaked")
+    }
+
     public func testBindScriptInstanceOnRefCountedBalancesReferences() {
         var instanceId: Int64 = 0
         do {
