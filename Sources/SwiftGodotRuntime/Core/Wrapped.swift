@@ -1287,6 +1287,17 @@ private func removePendingReleaseHandle(_ handle: GodotNativeObjectPointer) {
     }
 }
 
+/// How many deferred releases wait for `handle`.
+private func pendingReleaseCount(for handle: GodotNativeObjectPointer) -> Int {
+    freeLock.withLock {
+        #if SWIFTGODOT_WITH_MULTI_PROCESS
+        pendingReleaseHandles.values.reduce(0) { total, handles in total + handles.count { $0 == handle } }
+        #else
+        pendingReleaseHandles.count { $0 == handle }
+        #endif
+    }
+}
+
 /// Use this function to force the disposing of any objects that were queued for destruction
 /// this is called automatically by Godot's main loop iteration, but it is expose for the sake
 /// of the test suite that wants to release objects without waiting for Godot to run the queue
@@ -1586,6 +1597,34 @@ private func releaseUnadoptedReturn<T: Object>(
     }
 }
 
+/// The objects that threads are wrapping now, with the number of threads that use each lock.
+private var wrapperCreationLocks: [GodotNativeObjectPointer: (lock: NSRecursiveLock, users: Int)] = [:]
+private let wrapperCreationLocksLock = NIOLock()
+
+/// Runs `body` while no other thread makes a wrapper for the same object.
+///
+/// The lock is for one object and is recursive, because `body` runs the initializer of the user's class. Godot holds
+/// the same kind of lock when it calls `bindingCreate` in multi-process mode.
+private func withWrapperCreationLock<Result>(for handle: GodotNativeObjectPointer, _ body: () -> Result) -> Result {
+    let lock = wrapperCreationLocksLock.withLock {
+        let entry = wrapperCreationLocks[handle] ?? (NSRecursiveLock(), 0)
+        wrapperCreationLocks[handle] = (entry.lock, entry.users + 1)
+        return entry.lock
+    }
+    lock.lock()
+    defer {
+        lock.unlock()
+        wrapperCreationLocksLock.withLockVoid {
+            if let entry = wrapperCreationLocks[handle], entry.users > 1 {
+                wrapperCreationLocks[handle] = (entry.lock, entry.users - 1)
+            } else {
+                wrapperCreationLocks.removeValue(forKey: handle)
+            }
+        }
+    }
+    return body()
+}
+
 #if SWIFTGODOT_WITH_MULTI_PROCESS
 final class ReferenceArray<Element> {
     var items: [Element]
@@ -1593,34 +1632,6 @@ final class ReferenceArray<Element> {
     init(_ items: [Element] = []) {
         self.items = items
     }
-}
-
-/// The objects that threads are wrapping again, with the number of threads that use each lock.
-private var rewrapLocks: [GodotNativeObjectPointer: (lock: NSRecursiveLock, users: Int)] = [:]
-private let rewrapLocksLock = NIOLock()
-
-/// Runs `body` while no other thread wraps the same object again.
-///
-/// The lock is for one object and is recursive, because `body` runs the initializer of the user's class. Godot holds
-/// the same kind of lock when it calls `bindingCreate` for the first wrapper.
-private func withRewrapLock<Result>(for handle: GodotNativeObjectPointer, _ body: () -> Result) -> Result {
-    let lock = rewrapLocksLock.withLock {
-        let entry = rewrapLocks[handle] ?? (NSRecursiveLock(), 0)
-        rewrapLocks[handle] = (entry.lock, entry.users + 1)
-        return entry.lock
-    }
-    lock.lock()
-    defer {
-        lock.unlock()
-        rewrapLocksLock.withLockVoid {
-            if let entry = rewrapLocks[handle], entry.users > 1 {
-                rewrapLocks[handle] = (entry.lock, entry.users - 1)
-            } else {
-                rewrapLocks.removeValue(forKey: handle)
-            }
-        }
-    }
-    return body()
 }
 
 private func weakifyIfOnlySwiftHolds(_ reference: WrappedReference) {
@@ -1654,7 +1665,7 @@ public func getOrInitSwiftObject<T: Object>(nativeHandle: GodotNativeObjectPoint
         // binding exists, so make a new wrapper here. `bindSwiftObject` points the recorded binding at it.
         // It is a new wrapper for `handleReturnedObject`: the pending release belongs to the old one.
         // Keep the lock until the new wrapper has its own native reference.
-        return withRewrapLock(for: nativeHandle) {
+        return withWrapperCreationLock(for: nativeHandle) {
             // Another thread can have made the wrapper while this one waited for the lock.
             object = reference.value
             if object == nil {
@@ -1674,7 +1685,7 @@ public func getOrInitSwiftObject<T: Object>(nativeHandle: GodotNativeObjectPoint
     handleReturnedObject(staticType: T.self, object: object, ownership: ownership, isExistingWrapper: exists)
     if reference.isStrong(), let refCounted = object as? RefCounted, refCounted.getReferenceCount() <= 1 {
         // The count can be low only because another thread did not finish the rewrap. Wait, then read it again.
-        withRewrapLock(for: nativeHandle) {
+        withWrapperCreationLock(for: nativeHandle) {
             weakifyIfOnlySwiftHolds(reference)
         }
     }
@@ -1719,7 +1730,18 @@ public func getOrInitSwiftObject<T: Object>(nativeHandle: GodotNativeObjectPoint
         handleReturnedObject(staticType: T.self, object: object, ownership: ownership, isExistingWrapper: true)
         return object as? T
     }
-    
+    return withWrapperCreationLock(for: nativeHandle) {
+        // Another thread can have made the wrapper while this one waited for the lock.
+        if let object = existingSwiftObject(for: nativeHandle) {
+            handleReturnedObject(staticType: T.self, object: object, ownership: ownership, isExistingWrapper: true)
+            return object as? T
+        }
+        return wrapReturnedObject(nativeHandle: nativeHandle, ownership: ownership)
+    }
+}
+
+/// Makes the wrapper for an object that has none. Call this in `withWrapperCreationLock`.
+private func wrapReturnedObject<T: Object>(nativeHandle: GodotNativeObjectPointer, ownership: ReturnedObjectOwnership) -> T? {
     var className: String = ""
     var sc: StringName.ContentType = StringName.zero
     if gi.object_get_class_name (nativeHandle, extensionInterface.getLibrary(), &sc) != 0 {
@@ -2540,21 +2562,50 @@ public func registeredUserType(named className: String) -> Object.Type? {
     userTypes[className]
 }
 
+/// What a discarded wrapper still owes. See ``releaseSwiftBinding(for:)``.
+private struct DiscardedBinding {
+    /// The native references that the discarded wrappers did not release.
+    var nativeReferences = 0
+    /// The reference that Godot still has as the object's instance data, if the old wrapper was a user type.
+    var instanceData: WrappedReference? = nil
+}
+
 /// Discards the Swift wrapper, if any, that is currently bound to `handle`.
 ///
 /// Godot allows one instance binding per object. A wrapper surfaced earlier must be detached
 /// before a different Swift type is bound to that object. The detached wrapper reports
 /// ``Wrapped/isValid`` as `false`; callers must not use it again.
-func releaseSwiftBinding(for handle: GodotNativeObjectPointer) {
-    let existing: Wrapped? = tableLock.withLock {
-        let found = liveFrameworkObjects[handle]?.value ?? liveSubtypedObjects[handle]?.value
-        liveFrameworkObjects.removeValue(forKey: handle)
-        liveSubtypedObjects.removeValue(forKey: handle)
-        return found
+///
+/// The binding is discarded also when its wrapper is already dead, because Godot still has it.
+///
+/// - Returns: What the caller must release after it binds the new wrapper. An earlier release can destroy the object.
+private func releaseSwiftBinding(for handle: GodotNativeObjectPointer) -> DiscardedBinding {
+    let (reference, wasUserType) = tableLock.withLock {
+        (liveSubtypedObjects[handle] ?? liveFrameworkObjects[handle], liveSubtypedObjects[handle] != nil)
     }
-    guard let existing else { return }
-    existing.handle = nil
-    gi.object_free_instance_binding(handle, extensionInterface.getLibrary())
+    guard let reference else { return DiscardedBinding() }
+
+    // The free callback drops the deferred releases of this object and clears the handle of a live wrapper, so
+    // neither of them releases its native reference later.
+    var discarded = DiscardedBinding(
+        nativeReferences: pendingReleaseCount(for: handle),
+        instanceData: wasUserType ? reference : nil
+    )
+    if reference.value is RefCounted {
+        discarded.nativeReferences += 1
+    }
+
+    // The callback uses `reference` and removes its table entry, so keep both until it returns.
+    withExtendedLifetime(reference) {
+        gi.object_free_instance_binding(handle, extensionInterface.getLibrary())
+        tableLock.withLockVoid {
+            liveFrameworkObjects.removeValue(forKey: handle)
+            liveSubtypedObjects.removeValue(forKey: handle)
+        }
+        reference.value?.handle = nil
+        reference.weakify()
+    }
+    return discarded
 }
 
 /// Binds a compiled Swift `type` to an object that Godot already constructed.
@@ -2567,10 +2618,24 @@ func releaseSwiftBinding(for handle: GodotNativeObjectPointer) {
 ///   - handle: The live Godot object to bind to.
 /// - Returns: The bound Swift instance.
 public func bindScriptInstance(ofType type: Object.Type, to handle: GodotNativeObjectPointer) -> Object {
-    releaseSwiftBinding(for: handle)
-    let object = type.init(InitContext(handle: handle, origin: .gdscript))
-    _ = object.wrapper?.strongify()
-    return object
+    withWrapperCreationLock(for: handle) {
+        let discarded = releaseSwiftBinding(for: handle)
+        // Someone else made this object. `object_set_instance_binding` is only for its creator: after
+        // `object_free_instance_binding`, Godot would not call the callbacks of a binding that it sets.
+        let object = type.init(InitContext(handle: handle, origin: .adoptedHandle))
+        _ = object.wrapper?.strongify()
+
+        // Godot replaced its instance data only if it knows the new type.
+        if let instanceData = discarded.instanceData, userTypes[String(describing: type)] != nil {
+            Unmanaged<WrappedReference>.passUnretained(instanceData).release()
+        }
+        // The new wrapper has its own native reference now, so these releases cannot destroy the object.
+        for _ in 0..<discarded.nativeReferences {
+            var isLast = false
+            gi.object_method_bind_ptrcall(RefCounted.method_unreference, handle, nil, &isLast)
+        }
+        return object
+    }
 }
 
 func typeOfClassOrNearestKnownParent(named className: String) -> Object.Type? {
