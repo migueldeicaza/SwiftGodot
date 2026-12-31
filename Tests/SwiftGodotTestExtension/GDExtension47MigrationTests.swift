@@ -411,11 +411,50 @@ final class GDExtension47MigrationTests {
         #endif
     }
 
+    /// Gets a wrapper for the same object from 8 threads at the same time.
+    private func wrapConcurrently(_ nativeHandle: GodotNativeObjectPointer) -> [RefCounted?] {
+        let threads = 8
+        var wrappers = [RefCounted?](repeating: nil, count: threads)
+        wrappers.withUnsafeMutableBufferPointer { buffer in
+            nonisolated(unsafe) let buffer = buffer
+            nonisolated(unsafe) let nativeHandle = nativeHandle
+            DispatchQueue.concurrentPerform(iterations: threads) { index in
+                buffer[index] = getOrInitSwiftObject(nativeHandle: nativeHandle, ownership: .borrowed)
+            }
+        }
+        return wrappers
+    }
+
+    /// Threads that wrap an object for the first time must all get one wrapper.
+    public func testConcurrentFirstWrapsShareOneWrapper() {
+        for _ in 0..<200 {
+            var variant: Variant? = ClassDB.instantiate(class: "Resource")
+            var rawHandle: GodotNativeObjectPointer? = nil
+            if let v = variant {
+                Object.selfFromVariant(&rawHandle, &v.content)
+            }
+            guard let rawHandle else {
+                fail("Failed to extract the native handle from the Variant")
+                return
+            }
+            let id = Int64(bitPattern: UInt64(gi.object_get_instance_id(rawHandle)))
+            do {
+                let wrappers = wrapConcurrently(rawHandle)
+                guard let winner = wrappers[0], wrappers.allSatisfy({ $0 === winner }) else {
+                    fail("The threads got different wrappers")
+                    return
+                }
+                assertEqual(winner.getReferenceCount(), 2, "The Variant and the shared wrapper must hold one reference each")
+                variant = nil
+                assertEqual(winner.getReferenceCount(), 1, "Only the shared wrapper must hold a reference")
+            }
+            releasePendingObjects()
+            assertFalse(GD.isInstanceIdValid(id: id), "The object leaked")
+        }
+    }
+
     /// Threads that find the same dead wrapper must all get one new wrapper.
     public func testConcurrentRewrapsShareOneWrapper() {
-        // The default mode does not serialize the creation of wrappers.
-        guard swiftGodotRuntimeIsMultiProcess else { return }
-
         func check(_ label: String, make: () -> RefCounted) {
             for _ in 0..<200 {
                 var id: Int64 = 0
@@ -430,15 +469,7 @@ final class GDExtension47MigrationTests {
                     return
                 }
                 do {
-                    let threads = 8
-                    var wrappers = [RefCounted?](repeating: nil, count: threads)
-                    wrappers.withUnsafeMutableBufferPointer { buffer in
-                        nonisolated(unsafe) let buffer = buffer
-                        nonisolated(unsafe) let nativeHandle = nativeHandle
-                        DispatchQueue.concurrentPerform(iterations: threads) { index in
-                            buffer[index] = getOrInitSwiftObject(nativeHandle: nativeHandle, ownership: .borrowed)
-                        }
-                    }
+                    let wrappers = wrapConcurrently(nativeHandle)
                     guard let winner = wrappers[0], wrappers.allSatisfy({ $0 === winner }) else {
                         fail("\(label): the threads got different wrappers")
                         return
@@ -553,6 +584,86 @@ final class GDExtension47MigrationTests {
             GD.isInstanceIdValid(id: instanceId),
             "Rebound RefCounted must be destroyed cleanly once both Variant and rebound wrapper are released"
         )
+    }
+
+    /// Binding a script instance discards the old wrapper. Godot must drop the old binding, and the native reference of
+    /// the old wrapper must be released once.
+    private func checkBindScriptInstance(
+        _ label: String,
+        replacing makeOld: () -> Resource,
+        keepOldWrapper: Bool
+    ) {
+        var id: Int64 = 0
+        #if DEBUG
+        weak var oldReference: WrappedReference? = nil
+        #endif
+        weak var oldWrapper: Resource? = nil
+        do {
+            var old: Resource? = makeOld()
+            guard let handle = old?.handle else {
+                fail("\(label): the object must have a handle")
+                return
+            }
+            id = Int64(bitPattern: UInt64(gi.object_get_instance_id(handle)))
+            oldWrapper = old
+            #if DEBUG
+            oldReference = old?.wrapper
+            #endif
+            if !keepOldWrapper {
+                old = nil
+                assertTrue(GD.isInstanceIdValid(id: id), "\(label): the object must be alive until its deferred release")
+            }
+
+            guard let bound = bindScriptInstance(ofType: ReboundScriptResource.self, to: handle) as? ReboundScriptResource else {
+                fail("\(label): bindScriptInstance did not return ReboundScriptResource")
+                return
+            }
+            if let old {
+                assertFalse(old.isValid, "\(label): the old wrapper must be detached")
+            }
+            old = nil
+            releasePendingObjects()
+            assertTrue(bound.isValid, "\(label): the new wrapper must survive the release of the old one")
+            assertEqual(bound.getReferenceCount(), 1, "\(label): only the new wrapper must hold a reference")
+            assertTrue(GD.instanceFromId(instanceId: id) === bound, "\(label): a later lookup must return the new wrapper")
+            // The reference callback reaches the wrapper only through the recorded binding.
+            #if DEBUG
+            do {
+                let variant = Variant(bound)
+                assertEqual(bound.wrapper?.isStrong(), true, "\(label): Godot must report references to the new wrapper")
+                _ = variant
+            }
+            assertEqual(bound.wrapper?.isStrong(), false, "\(label): Godot must report releases to the new wrapper")
+            #endif
+        }
+        releasePendingObjects()
+        assertFalse(GD.isInstanceIdValid(id: id), "\(label): the object leaked")
+        assertNil(oldWrapper, "\(label): the old wrapper leaked")
+        #if DEBUG
+        assertNil(oldReference, "\(label): the old WrappedReference leaked")
+        #endif
+    }
+
+    private func makeScriptResource() -> Resource {
+        // Bind to a plain engine object, as a script language does.
+        let resource = Resource()
+        return bindScriptInstance(ofType: ReboundScriptResource.self, to: resource.handle!) as! Resource
+    }
+
+    public func testBindScriptInstanceReplacesDeadFrameworkWrapper() {
+        checkBindScriptInstance("dead framework wrapper", replacing: { Resource() }, keepOldWrapper: false)
+    }
+
+    public func testBindScriptInstanceReplacesLiveFrameworkWrapper() {
+        checkBindScriptInstance("live framework wrapper", replacing: { Resource() }, keepOldWrapper: true)
+    }
+
+    public func testBindScriptInstanceReplacesDeadScriptInstance() {
+        checkBindScriptInstance("dead script instance", replacing: makeScriptResource, keepOldWrapper: false)
+    }
+
+    public func testBindScriptInstanceReplacesLiveScriptInstance() {
+        checkBindScriptInstance("live script instance", replacing: makeScriptResource, keepOldWrapper: true)
     }
 
     // MARK: Overlapping _getPropertyList snapshots & nil-safe free
