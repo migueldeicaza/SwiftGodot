@@ -868,7 +868,7 @@ func register<T: Object>(type name: StringName, parent: StringName, type: T.Type
         // Godot 4.7+ registers the ClassDB singleton before `.core` extensions run.
         alreadyRegistered = ClassDB.classExists(class: name)
     } else {
-        // Godot 4.4–4.6: ClassDB is not available at `.core`, so use the required class tag lookup.
+        // Godot 4.5–4.6: ClassDB is not available at `.core`, so use the required class tag lookup.
         alreadyRegistered = gi.classdb_get_class_tag!(&nameContent) != nil
     }
     if alreadyRegistered {
@@ -915,23 +915,6 @@ func register<T: Object>(type name: StringName, parent: StringName, type: T.Type
         registerFn(extensionInterface.getLibrary(), &nameContent, &parent.content, &info)
     case .v5(let registerFn):
         var info = GDExtensionClassCreationInfo5()
-        info.create_instance_func = createFunc2(_:_:)
-        info.free_instance_func = freeFunc(_:_:)
-        info.get_virtual_func = getVirtual2
-        info.notification_func = notificationFunc
-        info.recreate_instance_func = recreateFunc
-        info.validate_property_func = validatePropertyFunc
-        info.get_property_list_func = propertyListFunc
-        info.free_property_list_func = propertyListFreeFunc2
-        info.set_func = setFunc
-        info.get_func = getFunc
-        info.property_can_revert_func = canRevertFunc
-        info.property_get_revert_func = getRevertFunc
-        info.is_exposed = 1
-        info.class_userdata = classUserData
-        registerFn(extensionInterface.getLibrary(), &nameContent, &parent.content, &info)
-    case .v4(let registerFn):
-        var info = GDExtensionClassCreationInfo4()
         info.create_instance_func = createFunc2(_:_:)
         info.free_instance_func = freeFunc(_:_:)
         info.get_virtual_func = getVirtual2
@@ -1542,7 +1525,7 @@ func objectIsClass(_ nativeHandle: GodotNativeObjectPointer, _ className: String
             gi.object_method_bind_ptrcall(bind, nativeHandle, &arg, &result)
         }
     } else {
-        // Godot 4.4–4.6: Object.is_class(String) -> hash 3927539163
+        // Godot 4.5–4.6: Object.is_class(String) -> hash 3927539163
         let bind = resolveObjectIsClassBind(hash: 3927539163)
         var str = GString(className.description)
         withUnsafePointer(to: &str.content) { ptr in
@@ -1777,7 +1760,7 @@ func createFunc3(_ userData: UnsafeMutableRawPointer?, _ notifyPostinitialize: G
     return constructed.handle
 }
 
-/// Invoked by Godot 4.4–4.6 (`GDExtensionClassCreateInstance2`) when instantiating one of our
+/// Invoked by Godot 4.5–4.6 (`GDExtensionClassCreateInstance2`) when instantiating one of our
 /// registered types. Godot's caller will call `init_ref()` after we return.
 func createFunc2(_ userData: UnsafeMutableRawPointer?, _ notifyPostinitialize: GDExtensionBool) -> UnsafeMutableRawPointer? {
     guard let userData else {

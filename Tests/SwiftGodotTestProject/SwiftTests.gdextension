@@ -1,6 +1,6 @@
 [configuration]
 entry_symbol = "swift_entry_point"
-compatibility_minimum = 4.4
+compatibility_minimum = 4.5
 
 [libraries]
 macos.debug = "res://bin/libSwiftGodotTestExtension.dylib"

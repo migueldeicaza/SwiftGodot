@@ -84,6 +84,6 @@ final class EngineTests {
         assertEqual(Int(godotVersion.major), major, "godotVersion.major must match Engine.getVersionInfo()")
         assertEqual(Int(godotVersion.minor), minor, "godotVersion.minor must match Engine.getVersionInfo()")
         assertEqual(Int(godotVersion.patch), patch, "godotVersion.patch must match Engine.getVersionInfo()")
-        assertTrue(godotVersion >= .v4_4, "Detected Godot version should be at least 4.4")
+        assertTrue(godotVersion >= .v4_5, "Detected Godot version should be at least 4.5")
     }
 }

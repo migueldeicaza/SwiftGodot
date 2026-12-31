@@ -12,6 +12,12 @@
 SwiftGodot provides Swift language bindings for the Godot 4.7 game
 engine using the new [GDExtension](https://docs.godotengine.org/en/stable/tutorials/scripting/gdextension/what_is_gdextension.html) system.   Support for older versions of Godot is available on branches.
 
+Extensions built with SwiftGodot load on Godot 4.5 and later. The API comes from Godot 4.7,
+so a method that a later version added or changed is not available on Godot 4.5 or 4.6. A call
+to such a method stops the process with a message that names the method. Two examples on
+Godot 4.5 are `Control.grabFocus` and `FileAccess.getAsText`. To support an older version, compare
+`godotVersion` before the call.
+
 SwiftGodot can be used to either build an extension that can be added
 to an existing Godot project, where your code is providing services
 to the game engine, or it can be used as an API with SwiftGodotKit
@@ -238,7 +244,7 @@ You would create something like this in a file called
 ```yml
 [configuration]
 entry_symbol = "swift_entry_point"
-compatibility_minimum = 4.4
+compatibility_minimum = 4.5
 
 [libraries]
 macos.debug = "res://bin/MyFirstGame"

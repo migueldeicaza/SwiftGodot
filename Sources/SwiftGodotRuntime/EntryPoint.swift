@@ -339,15 +339,13 @@ public enum ClassRegistrationInterface {
     case v6(GDExtensionInterfaceClassdbRegisterExtensionClass6)
     /// Godot 4.5–4.6: `GDExtensionClassCreationInfo5` (`CreateInstance2`, `GetVirtual2`, `FreePropertyList2`).
     case v5(GDExtensionInterfaceClassdbRegisterExtensionClass5)
-    /// Godot 4.4: `GDExtensionClassCreationInfo4` (`CreateInstance2`, `GetVirtual2`, `FreePropertyList2`).
-    case v4(GDExtensionInterfaceClassdbRegisterExtensionClass4)
 }
 
 @_spi(SwiftGodotRuntimePrivate)
 public enum ObjectConstructionInterface {
     /// Godot 4.7+: `RefCounted` arrives with claimed ref (`count=1, count_init=0`); caller sends `NOTIFICATION_POSTINITIALIZE`.
     case v3(GDExtensionInterfaceClassdbConstructObject3)
-    /// Godot 4.4–4.6: `RefCounted` arrives with unclaimed initial ref (`count=1, count_init=1`); caller sends `NOTIFICATION_POSTINITIALIZE`.
+    /// Godot 4.5–4.6: `RefCounted` arrives with unclaimed initial ref (`count=1, count_init=1`); caller sends `NOTIFICATION_POSTINITIALIZE`.
     case v2(GDExtensionInterfaceClassdbConstructObject2)
 }
 
@@ -368,7 +366,7 @@ public enum ObjectConstructionInterface {
 
     public let  classdb_construct_object: ObjectConstructionInterface
     public let  classdb_get_method_bind: GDExtensionInterfaceClassdbGetMethodBind
-    /// Populated on Godot 4.4–4.6 only; `nil` on Godot 4.7+ (where `ClassDB.classExists` works at all levels).
+    /// Populated on Godot 4.5–4.6 only; `nil` on Godot 4.7+ (where `ClassDB.classExists` works at all levels).
     public let  classdb_get_class_tag: GDExtensionInterfaceClassdbGetClassTag?
     public let  classdb_register_extension_class: ClassRegistrationInterface
     public let  classdb_register_extension_class_signal: GDExtensionInterfaceClassdbRegisterExtensionClassSignal
@@ -510,11 +508,11 @@ public enum GodotInterfaceLoadError: Error, Equatable, CustomStringConvertible {
     public var description: String {
         switch self {
         case .missingVersionFunction:
-            return "Can not load get_godot_version2 or get_godot_version from Godot's interface"
+            return "Can not load get_godot_version2 from Godot's interface (Godot 4.5+ is required)"
         case .missingClassRegistrationFunction:
-            return "Can not load classdb_register_extension_class6, 5, or 4 from Godot's interface (Godot 4.4+ is required)"
+            return "Can not load classdb_register_extension_class6 or 5 from Godot's interface (Godot 4.5+ is required)"
         case .missingObjectConstructionFunction:
-            return "Can not load classdb_construct_object3 or 2 from Godot's interface (Godot 4.4+ is required)"
+            return "Can not load classdb_construct_object3 or 2 from Godot's interface (Godot 4.5+ is required)"
         case .missingFunction(let name):
             return "Can not load method \(name) from Godot's interface"
         }
@@ -526,8 +524,7 @@ public enum GodotInterfaceLoadError: Error, Equatable, CustomStringConvertible {
 @_spi(SwiftGodotRuntimePrivate)
 public func resolveGodotInterface(
     lookup: (String) -> UnsafeRawPointer?,
-    readVersion2: (UnsafeRawPointer) -> GodotVersion,
-    readVersion1: (UnsafeRawPointer) -> GodotVersion
+    readVersion2: (UnsafeRawPointer) -> GodotVersion
 ) throws -> GodotInterface {
     func load<T>(_ name: String) throws -> T {
         guard let rawPtr = lookup(name) else {
@@ -543,16 +540,13 @@ public func resolveGodotInterface(
         return unsafeBitCast(rawPtr, to: T.self)
     }
 
-    let godotVersion: GodotVersion
-    if let versionPtr = lookup("get_godot_version2") {
-        godotVersion = readVersion2(versionPtr)
-    } else if let versionPtr = lookup("get_godot_version") {
-        godotVersion = readVersion1(versionPtr)
-    } else {
+    // Godot 4.5 added this function, so its absence also identifies an engine that is too old.
+    guard let versionPtr = lookup("get_godot_version2") else {
         throw GodotInterfaceLoadError.missingVersionFunction
     }
+    let godotVersion = readVersion2(versionPtr)
 
-    // On Godot 4.4–4.6, ClassDB is not registered at the `.core` initialization level, so
+    // On Godot 4.5–4.6, ClassDB is not registered at the `.core` initialization level, so
     // `register` requires `classdb_get_class_tag`. On 4.7+, `ClassDB.classExists` is available
     // at all levels and we avoid even probing the deprecated symbol.
     let classdbGetClassTag: GDExtensionInterfaceClassdbGetClassTag? =
@@ -562,11 +556,8 @@ public func resolveGodotInterface(
     if godotVersion >= .v4_7,
        let fn: GDExtensionInterfaceClassdbRegisterExtensionClass6 = loadOptional("classdb_register_extension_class6") {
         classRegistration = .v6(fn)
-    } else if godotVersion >= .v4_5,
-              let fn: GDExtensionInterfaceClassdbRegisterExtensionClass5 = loadOptional("classdb_register_extension_class5") {
+    } else if let fn: GDExtensionInterfaceClassdbRegisterExtensionClass5 = loadOptional("classdb_register_extension_class5") {
         classRegistration = .v5(fn)
-    } else if let fn: GDExtensionInterfaceClassdbRegisterExtensionClass4 = loadOptional("classdb_register_extension_class4") {
-        classRegistration = .v4(fn)
     } else {
         throw GodotInterfaceLoadError.missingClassRegistrationFunction
     }
@@ -691,7 +682,7 @@ public func resolveGodotInterface(
         get_library_path: try load("get_library_path"),
         editor_help_load_xml_from_utf8_chars: loadOptional("editor_help_load_xml_from_utf8_chars"),
         editor_help_load_xml_from_utf8_chars_and_len: loadOptional("editor_help_load_xml_from_utf8_chars_and_len"),
-        register_main_loop_callbacks: godotVersion >= .v4_5 ? loadOptional("register_main_loop_callbacks") : nil
+        register_main_loop_callbacks: loadOptional("register_main_loop_callbacks")
     )
 }
 
@@ -707,12 +698,6 @@ func loadGodotInterface(_ godotGetProcAddrPtr: GDExtensionInterfaceGetProcAddres
             readVersion2: { ptr in
                 let fn = unsafeBitCast(ptr, to: GDExtensionInterfaceGetGodotVersion2.self)
                 var raw = GDExtensionGodotVersion2()
-                fn(&raw)
-                return GodotVersion(raw)
-            },
-            readVersion1: { ptr in
-                let fn = unsafeBitCast(ptr, to: GDExtensionInterfaceGetGodotVersion.self)
-                var raw = GDExtensionGodotVersion()
                 fn(&raw)
                 return GodotVersion(raw)
             }

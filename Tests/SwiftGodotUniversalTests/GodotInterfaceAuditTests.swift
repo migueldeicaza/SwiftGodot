@@ -78,17 +78,13 @@ struct GodotInterfaceAuditTests {
         let loadedNames = try Self.parseEntryPointLoadedSymbols()
         #expect(loadedNames.count >= 80, "Expected at least 80 GDExtension interface lookups in EntryPoint.swift")
 
-        // Backwards-compatibility fallbacks allowed on Godot 4.4–4.6 only (never probed on 4.7+):
-        // - get_godot_version (4.4 only; 4.5+ uses get_godot_version2)
-        // - classdb_get_class_tag (4.4–4.6 only; 4.7+ uses ClassDB.classExists)
+        // Backwards-compatibility fallbacks allowed on Godot 4.5–4.6 only (never probed on 4.7+):
+        // - classdb_get_class_tag (4.5–4.6 only; 4.7+ uses ClassDB.classExists)
         // - classdb_register_extension_class5 (4.5–4.6; 4.7+ uses ...class6)
-        // - classdb_register_extension_class4 (4.4; 4.7+ uses ...class6)
-        // - classdb_construct_object2 (4.4–4.6; 4.7+ uses ...construct_object3)
+        // - classdb_construct_object2 (4.5–4.6; 4.7+ uses ...construct_object3)
         let allowedDeprecated: Set<String> = [
-            "get_godot_version",
             "classdb_get_class_tag",
             "classdb_register_extension_class5",
-            "classdb_register_extension_class4",
             "classdb_construct_object2",
         ]
 
@@ -123,10 +119,6 @@ struct GodotInterfaceAuditTests {
             },
             readVersion2: { _ in
                 GodotVersion(major: 4, minor: 7, patch: 0, status: "stable", build: "official", fullName: "Godot Engine v4.7.stable.official")
-            },
-            readVersion1: { _ in
-                Issue.record("get_godot_version should not be called when get_godot_version2 is present")
-                return GodotVersion(major: 4, minor: 4, patch: 0)
             }
         )
 
@@ -158,11 +150,7 @@ struct GodotInterfaceAuditTests {
             lookup: { name in
                 deprecatedNames.contains(name) ? nil : dummy
             },
-            readVersion2: { _ in GodotVersion(major: 4, minor: 7, patch: 0) },
-            readVersion1: { _ in
-                Issue.record("get_godot_version must not be used on Godot 4.7")
-                return GodotVersion(major: 4, minor: 4, patch: 0)
-            }
+            readVersion2: { _ in GodotVersion(major: 4, minor: 7, patch: 0) }
         )
 
         #expect(iface.godotVersion == .v4_7)
@@ -193,11 +181,7 @@ struct GodotInterfaceAuditTests {
                 queried.append(name)
                 return missingIn46.contains(name) ? nil : dummy
             },
-            readVersion2: { _ in GodotVersion(major: 4, minor: 6, patch: 0) },
-            readVersion1: { _ in
-                Issue.record("get_godot_version should not be called on Godot 4.6")
-                return GodotVersion(major: 4, minor: 6, patch: 0)
-            }
+            readVersion2: { _ in GodotVersion(major: 4, minor: 6, patch: 0) }
         )
 
         #expect(iface.godotVersion == .v4_6)
@@ -226,14 +210,14 @@ struct GodotInterfaceAuditTests {
                     }
                     return dummy
                 },
-                readVersion2: { _ in GodotVersion(major: 4, minor: 6, patch: 0) },
-                readVersion1: { _ in GodotVersion(major: 4, minor: 6, patch: 0) }
+                readVersion2: { _ in GodotVersion(major: 4, minor: 6, patch: 0) }
             )
         }
     }
 
     @Test
-    func resolveOnGodot44UsesV4V2AndFallsBackToGetGodotVersion() throws {
+    func resolveRejectsGodot44() {
+        // These are the interfaces that Godot 4.4 does not have.
         let dummy = UnsafeRawPointer(bitPattern: 0x1000)!
         let missingIn44: Set<String> = [
             "get_godot_version2",
@@ -242,39 +226,12 @@ struct GodotInterfaceAuditTests {
             "classdb_register_extension_class5",
             "classdb_construct_object3",
         ]
-        var queried: [String] = []
-
-        let iface = try resolveGodotInterface(
-            lookup: { name in
-                queried.append(name)
-                return missingIn44.contains(name) ? nil : dummy
-            },
-            readVersion2: { _ in
-                Issue.record("get_godot_version2 was nil and must not be invoked")
-                return GodotVersion(major: 4, minor: 5, patch: 0)
-            },
-            readVersion1: { _ in GodotVersion(major: 4, minor: 4, patch: 1, fullName: "Godot Engine v4.4.1.stable.official") }
-        )
-
-        #expect(iface.godotVersion == GodotVersion(major: 4, minor: 4, patch: 1))
-        #expect(iface.classdb_get_class_tag != nil)
-        #expect(iface.register_main_loop_callbacks == nil)
-        if case .v4 = iface.classdb_register_extension_class {
-            // expected
-        } else {
-            Issue.record("Expected .v4 registration on Godot 4.4")
+        #expect(throws: GodotInterfaceLoadError.missingVersionFunction) {
+            _ = try resolveGodotInterface(
+                lookup: { missingIn44.contains($0) ? nil : dummy },
+                readVersion2: { _ in GodotVersion(major: 4, minor: 4, patch: 0) }
+            )
         }
-        if case .v2 = iface.classdb_construct_object {
-            // expected
-        } else {
-            Issue.record("Expected .v2 construction on Godot 4.4")
-        }
-        #expect(queried.contains("get_godot_version2"))
-        #expect(queried.contains("get_godot_version"))
-        #expect(!queried.contains("classdb_register_extension_class6"))
-        #expect(!queried.contains("classdb_register_extension_class5"))
-        #expect(!queried.contains("classdb_construct_object3"))
-        #expect(!queried.contains("register_main_loop_callbacks"))
     }
 
     @Test
@@ -284,13 +241,9 @@ struct GodotInterfaceAuditTests {
         #expect(throws: GodotInterfaceLoadError.missingVersionFunction) {
             _ = try resolveGodotInterface(
                 lookup: { name in
-                    if name == "get_godot_version2" || name == "get_godot_version" {
-                        return nil
-                    }
-                    return dummy
+                    name == "get_godot_version2" ? nil : dummy
                 },
-                readVersion2: { _ in GodotVersion(major: 4, minor: 7, patch: 0) },
-                readVersion1: { _ in GodotVersion(major: 4, minor: 4, patch: 0) }
+                readVersion2: { _ in GodotVersion(major: 4, minor: 7, patch: 0) }
             )
         }
 
@@ -298,14 +251,12 @@ struct GodotInterfaceAuditTests {
             _ = try resolveGodotInterface(
                 lookup: { name in
                     if name == "classdb_register_extension_class6"
-                        || name == "classdb_register_extension_class5"
-                        || name == "classdb_register_extension_class4" {
+                        || name == "classdb_register_extension_class5" {
                         return nil
                     }
                     return dummy
                 },
-                readVersion2: { _ in GodotVersion(major: 4, minor: 7, patch: 0) },
-                readVersion1: { _ in GodotVersion(major: 4, minor: 4, patch: 0) }
+                readVersion2: { _ in GodotVersion(major: 4, minor: 7, patch: 0) }
             )
         }
 
@@ -317,8 +268,7 @@ struct GodotInterfaceAuditTests {
                     }
                     return dummy
                 },
-                readVersion2: { _ in GodotVersion(major: 4, minor: 7, patch: 0) },
-                readVersion1: { _ in GodotVersion(major: 4, minor: 4, patch: 0) }
+                readVersion2: { _ in GodotVersion(major: 4, minor: 7, patch: 0) }
             )
         }
     }
@@ -338,7 +288,6 @@ struct GodotInterfaceAuditTests {
         #expect(!(b < a))
 
         let ordered = [
-            GodotVersion.v4_4,
             GodotVersion.v4_5,
             GodotVersion.v4_6,
             GodotVersion.v4_7,
