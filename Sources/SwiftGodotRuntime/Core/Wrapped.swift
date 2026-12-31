@@ -665,6 +665,30 @@ public extension _GodotBridgeable where Self: Wrapped {
     }
 }
 
+/// Finds the reference of a dead wrapper for `handle`, so that a new wrapper can reuse it. Call this with `tableLock` held.
+///
+/// Godot recorded this reference as its binding, whichever table holds it. The tables can differ because the new
+/// wrapper can have a different kind of type: an object of an unregistered Swift subclass is wrapped again as its
+/// framework type.
+///
+/// - Returns: The reference, and whether it belonged to a user type. Nil if there is none, or its wrapper is alive.
+private func takeDeadReferenceLocked(
+    for handle: GodotNativeObjectPointer,
+    frameworkType: Bool
+) -> (reference: WrappedReference, wasUserType: Bool)? {
+    if let existing = liveSubtypedObjects[handle] {
+        // Keep the entry in this table: the recorded callbacks remove it from there.
+        return existing.value == nil ? (existing, true) : nil
+    }
+    guard let existing = liveFrameworkObjects[handle], existing.value == nil else { return nil }
+    if !frameworkType {
+        // Lookups of user types read only the table of user types.
+        liveFrameworkObjects.removeValue(forKey: handle)
+        liveSubtypedObjects[handle] = existing
+    }
+    return (existing, false)
+}
+
 #if SWIFTGODOT_WITH_MULTI_PROCESS
 func bindSwiftObject(_ object: some Wrapped, _ context: InitContext) {
     let type = Swift.type(of: object)
@@ -699,13 +723,10 @@ func bindSwiftObject(_ object: some Wrapped, _ context: InitContext) {
         }
         // Read the entry directly from the global table. A local copy of the dictionary makes the
         // insert below copy all the storage (copy-on-write).
-        let existing = frameworkType ? liveFrameworkObjects[handle] : liveSubtypedObjects[handle]
-        if let existing, existing.value == nil {
-            if !frameworkType {
-                reboundDeadUserType = true
-            }
-            existing.rebind(object, strong: initialStrong)
-            return existing
+        if let dead = takeDeadReferenceLocked(for: handle, frameworkType: frameworkType) {
+            reboundDeadUserType = dead.wasUserType
+            dead.reference.rebind(object, strong: initialStrong)
+            return dead.reference
         }
         let reference = WrappedReference(object, strong: initialStrong)
         if frameworkType {
@@ -726,7 +747,9 @@ func bindSwiftObject(_ object: some Wrapped, _ context: InitContext) {
 
     if !frameworkType {
         withUnsafeMutablePointer(to: &thisTypeName.content) { ptr in
-            gi.object_set_instance(context.handle, ptr, unmanaged.retain().toOpaque())
+            // `freeFunc` releases this retain once. A rebound user type has it already.
+            let instance = reboundDeadUserType ? unmanaged : unmanaged.retain()
+            gi.object_set_instance(context.handle, ptr, instance.toOpaque())
         }
     }
 
@@ -767,13 +790,10 @@ func bindSwiftObject(_ instance: some Wrapped, _ context: InitContext) {
     let reference: WrappedReference = tableLock.withLock {
         // Read the entry directly from the global table. A local copy of the dictionary makes the
         // insert below copy all the storage (copy-on-write).
-        let existing = frameworkType ? liveFrameworkObjects[handle] : liveSubtypedObjects[handle]
-        if let existing, existing.value == nil {
-            if !frameworkType {
-                reboundDeadUserType = true
-            }
-            existing.rebind(instance, strong: strong)
-            return existing
+        if let dead = takeDeadReferenceLocked(for: handle, frameworkType: frameworkType) {
+            reboundDeadUserType = dead.wasUserType
+            dead.reference.rebind(instance, strong: strong)
+            return dead.reference
         }
         let reference = WrappedReference(instance, strong: strong)
         if frameworkType {
@@ -797,9 +817,11 @@ func bindSwiftObject(_ instance: some Wrapped, _ context: InitContext) {
         //pd ("Skipping object registration, this is a framework type")
     } else {
         //pd ("Registering instance with Godot")
-        // Retain an additional unmanaged reference that will be released in freeFunc().
+        // Retain an additional unmanaged reference that will be released once in freeFunc().
+        // A rebound user type has it already.
+        let instanceData = reboundDeadUserType ? unmanaged : unmanaged.retain()
         withUnsafeMutablePointer(to: &thisTypeName.content) { ptr in
-            gi.object_set_instance(handle, ptr, unmanaged.retain().toOpaque())
+            gi.object_set_instance(handle, ptr, instanceData.toOpaque())
         }
     }
 
@@ -955,30 +977,32 @@ func register<T: Object>(type name: StringName, parent: StringName, type: T.Type
 
     @discardableResult
     public final func strongify() -> Self {
-        if strong {
-            return self
+        lock.withLockVoid {
+            guard !strong else { return }
+            if let ref {
+                _ = Unmanaged<Wrapped>.passUnretained(ref).retain()
+            }
+            strong = true
         }
-        if let value {
-            _ = Unmanaged<Wrapped>.passUnretained(value).retain()
-        }
-        strong = true
         return self
     }
 
     @discardableResult
     public final func weakify() -> Self {
-        if !strong {
-            return self
+        // Release after the lock: this can be the last reference, and then the wrapper's `deinit` runs.
+        let released: Wrapped? = lock.withLock {
+            guard strong else { return nil }
+            strong = false
+            return ref
         }
-        if let value {
-            Unmanaged<Wrapped>.passUnretained(value).release()
+        if let released {
+            Unmanaged<Wrapped>.passUnretained(released).release()
         }
-        strong = false
         return self
     }
     
     public final func isStrong() -> Bool {
-        return strong
+        lock.withLock { strong }
     }
 
     /// Points this reference at a new wrapper for the same native object.
@@ -993,16 +1017,19 @@ func register<T: Object>(type name: StringName, parent: StringName, type: T.Type
     ///   - strong: Whether the reference keeps the wrapper alive.
     public final func rebind(_ val: Wrapped, strong: Bool) {
         weakify()
-        ref = val
+        lock.withLockVoid { ref = val }
         if strong {
             strongify()
         }
     }
     
     public var value: Wrapped? {
-        return ref
+        lock.withLock { ref }
     }
 
+    /// Protects `ref` and `strong`. Threads that use the same object can change them at the same time, and an
+    /// unbalanced change releases the wrapper twice.
+    private let lock = NIOLock()
     private weak var ref: Wrapped?
     private var strong: Bool = false
 }
@@ -1568,6 +1595,40 @@ final class ReferenceArray<Element> {
     }
 }
 
+/// The objects that threads are wrapping again, with the number of threads that use each lock.
+private var rewrapLocks: [GodotNativeObjectPointer: (lock: NSRecursiveLock, users: Int)] = [:]
+private let rewrapLocksLock = NIOLock()
+
+/// Runs `body` while no other thread wraps the same object again.
+///
+/// The lock is for one object and is recursive, because `body` runs the initializer of the user's class. Godot holds
+/// the same kind of lock when it calls `bindingCreate` for the first wrapper.
+private func withRewrapLock<Result>(for handle: GodotNativeObjectPointer, _ body: () -> Result) -> Result {
+    let lock = rewrapLocksLock.withLock {
+        let entry = rewrapLocks[handle] ?? (NSRecursiveLock(), 0)
+        rewrapLocks[handle] = (entry.lock, entry.users + 1)
+        return entry.lock
+    }
+    lock.lock()
+    defer {
+        lock.unlock()
+        rewrapLocksLock.withLockVoid {
+            if let entry = rewrapLocks[handle], entry.users > 1 {
+                rewrapLocks[handle] = (entry.lock, entry.users - 1)
+            } else {
+                rewrapLocks.removeValue(forKey: handle)
+            }
+        }
+    }
+    return body()
+}
+
+private func weakifyIfOnlySwiftHolds(_ reference: WrappedReference) {
+    if let refCounted = reference.value as? RefCounted, refCounted.getReferenceCount() <= 1 {
+        reference.weakify()
+    }
+}
+
 public func getOrInitSwiftObject<T: Object>(nativeHandle: GodotNativeObjectPointer, ownership: ReturnedObjectOwnership) -> T? {
     var hasInstanceBinding = Foundation.Thread.current.threadDictionary.object(forKey: SwiftGodot_has_instance_binding) as? ReferenceArray<Bool>
     if hasInstanceBinding == nil {
@@ -1592,14 +1653,30 @@ public func getOrInitSwiftObject<T: Object>(nativeHandle: GodotNativeObjectPoint
         // reference waits for the deferred release). Godot does not call `bindingCreate` again because the
         // binding exists, so make a new wrapper here. `bindSwiftObject` points the recorded binding at it.
         // It is a new wrapper for `handleReturnedObject`: the pending release belongs to the old one.
-        let created: Object? = createSwiftObject(nativeHandle: nativeHandle)
-        object = created
-        exists = false
+        // Keep the lock until the new wrapper has its own native reference.
+        return withRewrapLock(for: nativeHandle) {
+            // Another thread can have made the wrapper while this one waited for the lock.
+            object = reference.value
+            if object == nil {
+                // Godot is about to destroy an object without references. `Wrapped.deinit` leaves it registered.
+                if isNativeRefCounted(nativeHandle), let count = currentRefCount(nativeHandle), count < 1 {
+                    return nil
+                }
+                let created: Object? = createSwiftObject(nativeHandle: nativeHandle)
+                object = created
+                exists = false
+            }
+            handleReturnedObject(staticType: T.self, object: object, ownership: ownership, isExistingWrapper: exists)
+            weakifyIfOnlySwiftHolds(reference)
+            return object as? T
+        }
     }
     handleReturnedObject(staticType: T.self, object: object, ownership: ownership, isExistingWrapper: exists)
-
-    if let refCounted = object as? RefCounted, refCounted.getReferenceCount() <= 1 {
-        reference.weakify()
+    if reference.isStrong(), let refCounted = object as? RefCounted, refCounted.getReferenceCount() <= 1 {
+        // The count can be low only because another thread did not finish the rewrap. Wait, then read it again.
+        withRewrapLock(for: nativeHandle) {
+            weakifyIfOnlySwiftHolds(reference)
+        }
     }
 
     return object as? T
@@ -2262,7 +2339,9 @@ func frameworkTypeBindingFree (_ token: UnsafeMutableRawPointer?, _ instance: Un
             let handle = obj.handle
             tableLock.withLockVoid {
                 if let handle {
+                    // A user type that rebound this reference moved it to the other table.
                     let removed = liveFrameworkObjects.removeValue(forKey: handle)
+                        ?? liveSubtypedObjects.removeValue(forKey: handle)
                     if removed == nil {
                         print ("SWIFT ERROR: attempt to release framework object we were not aware of: \(obj))")
                     }
@@ -2282,6 +2361,7 @@ func frameworkTypeBindingFree (_ token: UnsafeMutableRawPointer?, _ instance: Un
             // we can just remove the handle.
             tableLock.withLockVoid {
                 let removed = liveFrameworkObjects.removeValue(forKey: instance)
+                    ?? liveSubtypedObjects.removeValue(forKey: instance)
                 if removed == nil {
                     print ("SWIFT ERROR: attempt to release object we were not aware of: \(instance))")
                 }
