@@ -2,6 +2,11 @@ import SwiftGodot
 
 @Godot
 class LifecycleNodeA: Node {
+    /// Wraps an object that Godot holds. The wrapper dies when this returns.
+    @Callable func wrapResource(resource: Resource?) -> Bool {
+        resource != nil
+    }
+
     @Callable
     func makeNativeResource() -> Int64 {
         let resource = Resource()

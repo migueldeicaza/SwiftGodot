@@ -12,6 +12,9 @@ fixture_bin=$(swift build --package-path Tests/RuntimeLifecycle --scratch-path .
 scripts/test-runtime-lifecycle --bin-path "$fixture_bin" --godot /path/to/godot --output-dir /tmp/lifecycle-fixed
 ```
 
+Set `LIFECYCLE_MULTI_PROCESS=1` for both build commands to build the fixtures with
+the `with_multi_process` trait. Use a different scratch directory for that build.
+
 On macOS, check the link dependencies before the test:
 
 ```sh
@@ -80,6 +83,9 @@ default of its Node class, and unloads it. SwiftGodot must release that Resource
 before it unregisters the Resource class, although the engine keeps running.
 The log must contain `LIFECYCLE_UNLOAD_OK`.
 The runner also rejects any native ObjectDB leak warning from this check.
+Before A is unloaded the first time, both extensions wrap one Resource that the
+script holds. In multi-process mode, the Resource then has a binding for each
+extension, and Godot must be able to free both with the Resource.
 
 In the kept check, Godot releases its cached default after it deletes
 MessageQueue. The shutdown

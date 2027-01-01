@@ -777,7 +777,8 @@ func bindSwiftObject(_ object: some Wrapped, _ context: InitContext) {
     }
 
     if context.origin.constructedHere {
-        gi.object_set_instance_binding(context.handle, extensionInterface.getLibrary(), unmanaged.toOpaque(), &callbacks)
+        // `bindingFree` releases this retain.
+        gi.object_set_instance_binding(context.handle, extensionInterface.getLibrary(), unmanaged.retain().toOpaque(), &callbacks)
     } else if context.origin == .adoptedHandle {
         // Someone else's object: record the wrapper in this runtime's own binding slot.  The
         // `.godot` origin does not come through here - that wrapper is built inside
@@ -2369,6 +2370,11 @@ func bindingReference(_ token: UnsafeMutableRawPointer?, _ binding: UnsafeMutabl
     return 0
 }
 
+/// Makes the binding of one extension token for `instance`.
+///
+/// Godot keeps one binding for each token, and calls `bindingFree` for each of them when it destroys the object. Two
+/// extensions that share this runtime thus have two bindings for the same object, and both point to one
+/// `WrappedReference`. The live tables hold that reference only until the first `bindingFree`, so each binding retains it.
 func bindingCreate (_ token: UnsafeMutableRawPointer?, _ instance: UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer? {
     guard let instance else { return nil }
 
@@ -2377,7 +2383,7 @@ func bindingCreate (_ token: UnsafeMutableRawPointer?, _ instance: UnsafeMutable
     // `has_instance_binding` bookkeeping below, which belongs to `getOrInitSwiftObject` and has
     // no frame on this thread here.
     if let reference = liveWrappedReference(for: instance) {
-        return Unmanaged<WrappedReference>.passUnretained(reference).toOpaque()
+        return Unmanaged<WrappedReference>.passRetained(reference).toOpaque()
     }
 
     guard let object: Object = createSwiftObject(nativeHandle: instance) else { return nil }
@@ -2402,13 +2408,14 @@ func bindingCreate (_ token: UnsafeMutableRawPointer?, _ instance: UnsafeMutable
     }
     hasInstanceBinding.items[hasInstanceBinding.items.count - 1] = false
 
-    return Unmanaged<WrappedReference>.passUnretained(reference).toOpaque()
+    return Unmanaged<WrappedReference>.passRetained(reference).toOpaque()
 }
 
 func bindingFree (_ token: UnsafeMutableRawPointer?, _ instance: UnsafeMutableRawPointer?, _ binding: UnsafeMutableRawPointer?) {
     ObjectFreeObservers.objectFreed(instance)
     guard let binding else { return }
-    let reference = Unmanaged<WrappedReference>.fromOpaque(binding).takeUnretainedValue()
+    // Release the retain of this binding. Another extension's binding can still use the same reference.
+    let reference = Unmanaged<WrappedReference>.fromOpaque(binding).takeRetainedValue()
 
     if let obj = reference.value {
         if let handle = obj.handle {
@@ -2705,7 +2712,10 @@ public func getActiveHandles() -> [GodotNativeObjectPointer] {
 
 public func clearHandles(_ handles: [GodotNativeObjectPointer]) {
     for handle in handles {
-        if liveFrameworkObjects.removeValue(forKey: handle) == nil {
+        if let reference = liveFrameworkObjects.removeValue(forKey: handle) {
+            // A binding can keep the reference, but the reference must not keep the wrapper after this.
+            reference.weakify()
+        } else {
             liveSubtypedObjects.removeValue(forKey: handle)
         }
     }
