@@ -279,7 +279,13 @@ public func _warnSkippedVirtualOverride(
 /// call you back on will not be invoked.
 open class Wrapped: Equatable, Identifiable, Hashable {
     /// Points to the underlying object
-    public var handle: GodotNativeObjectPointer?
+    ///
+    /// Every generated method reads this before calling into Godot, so it's `final` and unchecked for
+    /// exclusivity. Callers in other modules then load the field directly, instead of calling its getter
+    /// through a dispatch thunk and `swift_beginAccess`. Dynamic exclusivity checks only see accesses on
+    /// the current thread, and nothing reads this while writing it.
+    @exclusivity(unchecked)
+    public final var handle: GodotNativeObjectPointer?
 
     private let instanceId: GDObjectInstanceID
     private let domainId: UInt8
