@@ -56,6 +56,17 @@ final class MacroGodotTests: MacroGodotTestCase {
         )
     }
     
+    func testGodotNotificationOverride() {
+        // A class that overrides `_notification` says so in `_overridesNotification`, or Godot never calls it.
+        assertExpansion(
+            of: """
+            @Godot class Watcher: Node {
+                override func _notification(code: Int, reversed: Bool) {}
+            }
+            """
+        )
+    }
+
     func testGodotVirtualMethodWithDigitInName() {
         // `_forward3dGuiInput` must register as `_forward_3d_gui_input`: Godot
         // separates a letter from a following digit in its virtual method names.
