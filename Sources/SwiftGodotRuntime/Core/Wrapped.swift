@@ -334,6 +334,23 @@ open class Wrapped: Equatable, Identifiable, Hashable {
         []
     }
 
+    /// Whether this class overrides `_notification(code:reversed:)`.
+    ///
+    /// Godot calls a class's notification callback for every notification its objects get, several per
+    /// frame for each processing node (`NOTIFICATION_PROCESS`, `NOTIFICATION_PHYSICS_PROCESS`…), so
+    /// SwiftGodot only registers one for classes that override `_notification`. The `@Godot` macro
+    /// overrides this property for them, and subclasses inherit it.
+    ///
+    /// If you are not using the `@Godot` macro and override `_notification`, also override this to
+    /// return `true`, or the override is never called:
+    ///
+    /// ```
+    /// open override class var _overridesNotification: Bool { true }
+    /// ```
+    open class var _overridesNotification: Bool {
+        false
+    }
+
     @inline(never)
     public static func attemptToUseObjectFreedByGodot() {
         fatalError ("Wrapped.handle was nil, which indicates the object was cleared by Godot")
@@ -923,7 +940,9 @@ func register<T: Object>(type name: StringName, parent: StringName, type: T.Type
         info.create_instance_func = createFunc3(_:_:)
         info.free_instance_func = freeFunc(_:_:)
         info.get_virtual_func = getVirtual2
-        info.notification_func = notificationFunc
+        if type._overridesNotification {
+            info.notification_func = notificationFunc
+        }
         info.recreate_instance_func = recreateFunc
         info.validate_property_func = validatePropertyFunc
         info.get_property_list_func = propertyListFunc
@@ -940,7 +959,9 @@ func register<T: Object>(type name: StringName, parent: StringName, type: T.Type
         info.create_instance_func = createFunc2(_:_:)
         info.free_instance_func = freeFunc(_:_:)
         info.get_virtual_func = getVirtual2
-        info.notification_func = notificationFunc
+        if type._overridesNotification {
+            info.notification_func = notificationFunc
+        }
         info.recreate_instance_func = recreateFunc
         info.validate_property_func = validatePropertyFunc
         info.get_property_list_func = propertyListFunc
