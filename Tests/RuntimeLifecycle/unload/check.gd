@@ -36,6 +36,14 @@ func run() -> void:
     if not check(GDExtensionManager.load_extension(A) == GDExtensionManager.LOAD_STATUS_OK, "load A"):
         quit(1)
         return
+    # In multi-process mode, each extension gets its own binding for an object that both wrap. The runtime uses the
+    # extension that loaded last, so A must wrap this one before B loads.
+    var shared := Resource.new()
+    var wrapper = ClassDB.instantiate("LifecycleNodeA")
+    check(wrapper.call("wrapResource", shared), "wrap in A")
+    wrapper.free()
+    for frame in range(8):
+        await process_frame
     if not check(GDExtensionManager.load_extension(B) == GDExtensionManager.LOAD_STATUS_OK, "load B"):
         quit(1)
         return
@@ -52,6 +60,11 @@ func run() -> void:
         quit(1)
         return
     await check_resource(probe, "before_unload")
+    check(probe.call("wrapResource", shared), "wrap in B")
+    for frame in range(8):
+        await process_frame
+    # Godot destroys the object here, and frees the bindings of both extensions.
+    shared = null
     check(GDExtensionManager.unload_extension(A) == GDExtensionManager.LOAD_STATUS_OK, "unload A")
     check(not ClassDB.class_exists("LifecycleNodeA"), "A class remains after unload")
     await check_resource(probe, "after_unload")
