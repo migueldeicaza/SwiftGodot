@@ -22,5 +22,6 @@ import SwiftGodot
     ExportedTextureHolder.self,
     PostInitProbeNode.self,
     OwnershipTestResource.self,
-    PostInitRefTest.self
+    PostInitRefTest.self,
+    NativeSetupProbeLayer.self
 ])

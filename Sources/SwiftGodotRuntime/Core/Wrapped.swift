@@ -117,7 +117,7 @@ public struct InitContext {
     /// (constructed via Godot 4.7+'s `classdb_construct_object3`, where `count=1, count_init=0`).
     let ownsInitialReference: Bool
     /// True when `Wrapped.init` / `RefCounted.init` must send `NOTIFICATION_POSTINITIALIZE`
-    /// (used by ``createObject(className:)``).
+    /// to the Swift instance (used by ``createObject(className:)``).
     let notifyPostinitialize: Bool
 
     init(
@@ -151,22 +151,53 @@ public struct InitContext {
     }
 }
 
-private func constructNativeObject(className: StringName) -> (handle: GodotNativeObjectPointer, ownsInitialReference: Bool)? {
+/// Constructs a native object of the framework class `className`.
+///
+/// - Parameter postinitialized: Whether the native classes must finish their setup before this function returns.
+///   A `Control`, for example, fills its theme cache in `NOTIFICATION_POSTINITIALIZE`, and the initializer of a
+///   Swift subclass can use it. Pass false only when the caller of the create function sends the notification
+///   itself: some classes, such as `TileMapLayer`, report an error if they get it twice.
+private func constructNativeObject(
+    className: StringName,
+    postinitialized: Bool = true
+) -> (handle: GodotNativeObjectPointer, ownsInitialReference: Bool)? {
     var copy = className
+    // Only the engine's own post-initialization makes the mutex that protects the signals of objects that are not
+    // nodes. The newer functions skip it, and the notification alone does not make the mutex.
+    if postinitialized, let construct = gi.classdb_construct_object_postinitialized {
+        guard let handle = construct(&copy.content) else { return nil }
+        return (handle, ownsInitialReference: false)
+    }
+
+    let constructed: (handle: GodotNativeObjectPointer, ownsInitialReference: Bool)
     switch gi.classdb_construct_object {
     case .v3(let fn):
         guard let handle = fn(&copy.content) else { return nil }
-        return (handle, ownsInitialReference: true)
+        constructed = (handle, ownsInitialReference: true)
     case .v2(let fn):
         guard let handle = fn(&copy.content) else { return nil }
-        return (handle, ownsInitialReference: false)
+        constructed = (handle, ownsInitialReference: false)
     }
+    if postinitialized {
+        // The object has no Swift instance yet, so only the native classes get this notification.
+        withUnsafePointer(to: Int64(Object.notificationPostinitialize)) { what in
+            withUnsafePointer(to: false) { reversed in
+                var args: (UnsafeRawPointer?, UnsafeRawPointer?) = (UnsafeRawPointer(what), UnsafeRawPointer(reversed))
+                withUnsafePointer(to: &args) { ptr in
+                    ptr.withMemoryRebound(to: UnsafeRawPointer?.self, capacity: 2) { pArgs in
+                        gi.object_method_bind_ptrcall(Object.method_notification, constructed.handle, pArgs, nil)
+                    }
+                }
+            }
+        }
+    }
+    return constructed
 }
 
+/// Sends `NOTIFICATION_POSTINITIALIZE` to the Swift instance only. `constructNativeObject` already sent it to the
+/// native classes, before the Swift initializer ran.
 func _notifyPostinitialize(_ object: Wrapped) {
-    if let obj = object as? Object {
-        obj.notification(what: Int32(Object.notificationPostinitialize), reversed: false)
-    }
+    object._notification(code: Object.notificationPostinitialize, reversed: false)
 }
 
 /// Owns a property-list C buffer and the `PropertyInfoStorage` backing its strings.
@@ -187,10 +218,8 @@ final class PropertyListSnapshot {
     }
 }
 
-#if DEBUG
 private let skippedVirtualOverrideLock = NIOLock()
 private var skippedVirtualOverrideWarnings = Set<String>()
-#endif
 
 @_spi(SwiftGodotRuntimePrivate)
 public func _warnSkippedVirtualOverride(
@@ -199,7 +228,6 @@ public func _warnSkippedVirtualOverride(
     expectedHash: UInt32,
     actualHash: UInt32
 ) {
-    #if DEBUG
     let key = "\(className).\(methodName)#\(actualHash)"
     let shouldWarn = skippedVirtualOverrideLock.withLock {
         skippedVirtualOverrideWarnings.insert(key).inserted
@@ -207,7 +235,6 @@ public func _warnSkippedVirtualOverride(
     if shouldWarn {
         GD.pushWarning("SwiftGodot: skipping virtual override \(className).\(methodName) because the running Godot (\(godotVersion)) passed signature hash \(actualHash), expected \(expectedHash)")
     }
-    #endif
 }
 
 ///
@@ -1548,54 +1575,66 @@ public func isFrameworkWrapper(_ type: Wrapped.Type) -> Bool {
 
 #if !SWIFTGODOT_WITH_MULTI_PROCESS
 private let objectIsClassBindLock = NIOLock()
-private var cachedObjectIsClassBind: (generation: UInt16, hash: Int64, bind: GDExtensionMethodBindPtr)? = nil
+private var cachedObjectIsClassBind: (generation: UInt16, resolved: ObjectIsClassBind)? = nil
 #endif
 
-private func resolveObjectIsClassBind(hash: Int64) -> GDExtensionMethodBindPtr {
+private struct ObjectIsClassBind {
+    let bind: GDExtensionMethodBindPtr
+    /// Godot 4.7 changed the argument of `Object.is_class` from `String` to `StringName`.
+    let takesStringName: Bool
+}
+
+private func resolveObjectIsClassBind() -> ObjectIsClassBind {
     #if !SWIFTGODOT_WITH_MULTI_PROCESS
     let currentGeneration = swiftGodotLibraryGeneration
     if let cached = objectIsClassBindLock.withLock({ cachedObjectIsClassBind }),
-       cached.generation == currentGeneration,
-       cached.hash == hash {
-        return cached.bind
+       cached.generation == currentGeneration {
+        return cached.resolved
     }
     #endif
     var className = FastStringName("Object")
     var methodName = FastStringName("is_class")
-    guard let bind = withUnsafePointer(to: &className.content, { classPtr in
-        withUnsafePointer(to: &methodName.content) { methodPtr in
-            gi.classdb_get_method_bind(classPtr, methodPtr, hash)
+    func lookup(_ hash: Int64) -> GDExtensionMethodBindPtr? {
+        withUnsafePointer(to: &className.content) { classPtr in
+            withUnsafePointer(to: &methodName.content) { methodPtr in
+                gi.classdb_get_method_bind(classPtr, methodPtr, hash)
+            }
         }
-    }) else {
-        fatalError("SwiftGodot: Object.is_class (hash \(hash)) is not available in the running Godot (\(gi.godotVersion))")
+    }
+
+    let resolved: ObjectIsClassBind
+    if gi.godotVersion >= .v4_7, let bind = lookup(2619796661) {
+        resolved = ObjectIsClassBind(bind: bind, takesStringName: true)
+    } else if let bind = lookup(3927539163) {
+        // Godot 4.5–4.6, and early development builds that report 4.7 but do not have the change.
+        resolved = ObjectIsClassBind(bind: bind, takesStringName: false)
+    } else {
+        fatalError("SwiftGodot: Object.is_class is not available in the running Godot (\(gi.godotVersion))")
     }
     #if !SWIFTGODOT_WITH_MULTI_PROCESS
     objectIsClassBindLock.withLockVoid {
-        cachedObjectIsClassBind = (currentGeneration, hash, bind)
+        cachedObjectIsClassBind = (currentGeneration, resolved)
     }
     #endif
-    return bind
+    return resolved
 }
 
 /// Checks `Object.is_class` using the method-bind hash for the running Godot version,
 /// avoiding both the deprecated `object_cast_to` interface and Godot's `ERR_PRINT` on unknown hashes.
 func objectIsClass(_ nativeHandle: GodotNativeObjectPointer, _ className: StringName) -> Bool {
     var result = false
-    if gi.godotVersion >= .v4_7 {
-        // Godot 4.7+: Object.is_class(StringName) -> hash 2619796661
-        let bind = resolveObjectIsClassBind(hash: 2619796661)
+    let resolved = resolveObjectIsClassBind()
+    if resolved.takesStringName {
         var copy = className
         withUnsafePointer(to: &copy.content) { ptr in
             var arg: UnsafeRawPointer? = UnsafeRawPointer(ptr)
-            gi.object_method_bind_ptrcall(bind, nativeHandle, &arg, &result)
+            gi.object_method_bind_ptrcall(resolved.bind, nativeHandle, &arg, &result)
         }
     } else {
-        // Godot 4.5–4.6: Object.is_class(String) -> hash 3927539163
-        let bind = resolveObjectIsClassBind(hash: 3927539163)
         var str = GString(className.description)
         withUnsafePointer(to: &str.content) { ptr in
             var arg: UnsafeRawPointer? = UnsafeRawPointer(ptr)
-            gi.object_method_bind_ptrcall(bind, nativeHandle, &arg, &result)
+            gi.object_method_bind_ptrcall(resolved.bind, nativeHandle, &arg, &result)
         }
     }
     return result
@@ -1858,7 +1897,11 @@ func createFunc3(_ userData: UnsafeMutableRawPointer?, _ notifyPostinitialize: G
         return nil
     }
 
-    guard let constructed = constructNativeObject(className: type.godotClassName) else {
+    // Without `notifyPostinitialize`, Godot's caller sends the notification to the native classes and to Swift.
+    guard let constructed = constructNativeObject(
+        className: type.godotClassName,
+        postinitialized: notifyPostinitialize != 0
+    ) else {
         fatalError("SWIFT: It was not possible to construct a \(type.godotClassName.description)")
     }
 
@@ -1900,7 +1943,11 @@ func createFunc2(_ userData: UnsafeMutableRawPointer?, _ notifyPostinitialize: G
         return nil
     }
 
-    guard let constructed = constructNativeObject(className: type.godotClassName) else {
+    // Without `notifyPostinitialize`, Godot's caller sends the notification to the native classes and to Swift.
+    guard let constructed = constructNativeObject(
+        className: type.godotClassName,
+        postinitialized: notifyPostinitialize != 0
+    ) else {
         fatalError("SWIFT: It was not possible to construct a \(type.godotClassName.description)")
     }
 

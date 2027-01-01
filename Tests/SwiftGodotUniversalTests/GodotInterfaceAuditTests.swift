@@ -82,10 +82,14 @@ struct GodotInterfaceAuditTests {
         // - classdb_get_class_tag (4.5–4.6 only; 4.7+ uses ClassDB.classExists)
         // - classdb_register_extension_class5 (4.5–4.6; 4.7+ uses ...class6)
         // - classdb_construct_object2 (4.5–4.6; 4.7+ uses ...construct_object3)
+        //
+        // Also allowed on 4.7+, and optional:
+        // - classdb_construct_object (the only one that makes the signal mutex)
         let allowedDeprecated: Set<String> = [
             "classdb_get_class_tag",
             "classdb_register_extension_class5",
             "classdb_construct_object2",
+            "classdb_construct_object",
         ]
 
         var unknown: [String] = []
@@ -105,7 +109,7 @@ struct GodotInterfaceAuditTests {
     }
 
     @Test
-    func resolveOnGodot47StandardNeverProbesAnyDeprecatedFunction() throws {
+    func resolveOnGodot47StandardProbesOnlyTheDeprecatedConstructFunction() throws {
         let headerSymbols = try Self.parseHeaderSymbols()
         let deprecatedNames = Set(headerSymbols.values.filter { $0.deprecated != nil }.map(\.name))
 
@@ -136,8 +140,11 @@ struct GodotInterfaceAuditTests {
             Issue.record("Expected classdb_construct_object3 (.v3) on Godot 4.7")
         }
 
+        #expect(iface.classdb_construct_object_postinitialized != nil)
+
+        // `classdb_construct_object3` does not make the signal mutex, so the deprecated function is still necessary.
         let probedDeprecated = queried.filter { deprecatedNames.contains($0) }
-        #expect(probedDeprecated.isEmpty, "Godot 4.7+ must never probe any deprecated symbol, probed: \(probedDeprecated)")
+        #expect(probedDeprecated == ["classdb_construct_object"], "Godot 4.7+ must not probe other deprecated symbols, probed: \(probedDeprecated)")
     }
 
     @Test
@@ -165,6 +172,7 @@ struct GodotInterfaceAuditTests {
         } else {
             Issue.record("Expected .v3 construction on Godot 4.7 deprecated=no")
         }
+        #expect(iface.classdb_construct_object_postinitialized == nil)
     }
 
     @Test

@@ -297,6 +297,15 @@ let omittedFirstArgLabelList: [String: Set<String>] = [
 
 ]
 
+/// Hashes of virtual methods from older Godot versions that the generated proxy can also serve.
+///
+/// A hash covers more than the layout of the arguments: it also changes when only `const` changes. Add a hash here
+/// only if the arguments and the return value have the same layout as in the current API.
+let layoutCompatibleVirtualHashes: [String: [UInt32]] = [
+    // Godot 4.7 removed `const`.
+    "OpenXRSpatialComponentData._get_structure_data": [923996154],
+]
+
 /// Determines if the first argument name should be replaced with an underscore.
 ///
 /// First argument name should be omitted if:
@@ -341,7 +350,9 @@ func generateMethods (_ p: Printer,
                     p ("case \"\(name)\":")
                     if let hash = method.hash {
                         let expected = UInt32(truncatingIfNeeded: hash)
-                        p ("    if hash == \(expected) { return \(proxy) }")
+                        let accepted = [expected] + (layoutCompatibleVirtualHashes["\(cdef.name).\(name)"] ?? [])
+                        let condition = accepted.map { "hash == \($0)" }.joined(separator: " || ")
+                        p ("    if \(condition) { return \(proxy) }")
                         p ("    _warnSkippedVirtualOverride(className: \"\(cdef.name)\", methodName: \"\(name)\", expectedHash: \(expected), actualHash: hash)")
                         p ("    return nil")
                     } else {

@@ -150,6 +150,88 @@ final class ReboundScriptResource: Resource {
     var marker: Int = 9001
 }
 
+/// `TileMapLayer` connects its `renamed` signal in `NOTIFICATION_POSTINITIALIZE`.
+@Godot
+final class NativeSetupProbeLayer: TileMapLayer {
+    var connectionsInInit: Int = -1
+
+    required init(_ context: InitContext) {
+        super.init(context)
+        connectionsInInit = Int(getSignalConnectionList(signal: "renamed").size())
+    }
+}
+
+/// `Label` fills the theme cache that its minimum size uses in `NOTIFICATION_POSTINITIALIZE`.
+@Godot
+final class ThemeInInitLabel: Label {
+    var heightInInit: Float = -1
+
+    required init(_ context: InitContext) {
+        super.init(context)
+        heightInInit = getMinimumSize().y
+    }
+}
+
+@Godot
+final class SpatialComponentOverride: OpenXRSpatialComponentData {
+    override func _getStructureData(next: UInt) -> UInt { next }
+}
+
+/// Finds whether an object has a signal mutex. Godot calls `equal_func` of a custom callable while it holds that
+/// mutex, so another thread that uses the object's signals must wait until the comparison returns.
+private enum SignalMutexProbe {
+    nonisolated(unsafe) static var isArmed = false
+    nonisolated(unsafe) static var otherThreadWaited = false
+    static let comparing = DispatchSemaphore(value: 0)
+    static let otherThreadDone = DispatchSemaphore(value: 0)
+
+    /// All the callables have the same hash, so Godot must compare them.
+    static func makeCallable(id: Int) -> Callable {
+        var info = GDExtensionCallableCustomInfo2()
+        info.callable_userdata = UnsafeMutableRawPointer(bitPattern: id)
+        info.token = extensionInterface.getLibrary()
+        info.call_func = { _, _, _, _, error in error?.pointee.error = GDEXTENSION_CALL_OK }
+        info.hash_func = { _ in 0x5157_4654 }
+        info.equal_func = { a, b in
+            if SignalMutexProbe.isArmed {
+                SignalMutexProbe.isArmed = false
+                SignalMutexProbe.comparing.signal()
+                SignalMutexProbe.otherThreadWaited =
+                    SignalMutexProbe.otherThreadDone.wait(timeout: .now() + 0.25) == .timedOut
+            }
+            return a == b ? 1 : 0
+        }
+        var content = Callable.zero
+        gi.callable_custom_create2(&content, &info)
+        return Callable(takingOver: content)
+    }
+
+    static func hasSignalMutex(_ resource: Resource) -> Bool {
+        let connected = makeCallable(id: 1)
+        let other = makeCallable(id: 2)
+        _ = resource.connect(signal: "changed", callable: connected)
+        defer { resource.disconnect(signal: "changed", callable: connected) }
+
+        otherThreadWaited = false
+        isArmed = true
+        let finished = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) let shared = resource
+        DispatchQueue.global().async {
+            comparing.wait()
+            _ = shared.hasConnections(signal: "changed")
+            otherThreadDone.signal()
+            finished.signal()
+        }
+        _ = resource.isConnected(signal: "changed", callable: other)
+        finished.wait()
+        // Leave the semaphore at 0 for the next call.
+        if otherThreadWaited {
+            otherThreadDone.wait()
+        }
+        return otherThreadWaited
+    }
+}
+
 /// Not registered with Godot, so Godot reports its objects as plain `RefCounted`.
 final class UnregisteredRefCounted: RefCounted {}
 
@@ -162,6 +244,7 @@ final class GDExtension47MigrationTests {
             GlyphOverrideTextServer.self,
             DynamicPropertyListNode.self,
             ReboundScriptResource.self,
+            ThemeInInitLabel.self,
         ]
     }
 
@@ -197,6 +280,17 @@ final class GDExtension47MigrationTests {
         }
     }
 
+    /// Godot 4.7 only removed `const` from this method, so the proxy can also serve the hash of Godot 4.6.
+    public func testVirtualMethodHashAcceptsLayoutCompatibleSignature() {
+        for hash: UInt32 in [923996154, 3744713108] {
+            assertNotNil(
+                SpatialComponentOverride.getVirtualDispatcher(name: "_get_structure_data", hash: hash),
+                "Hash \(hash) must return the Swift virtual proxy"
+            )
+        }
+        assertNil(SpatialComponentOverride.getVirtualDispatcher(name: "_get_structure_data", hash: 1))
+    }
+
     // MARK: NOTIFICATION_POSTINITIALIZE
 
     public func testPostinitializeDeliveredOnceForSwiftCustomAndClassDBConstruction() {
@@ -219,6 +313,60 @@ final class GDExtension47MigrationTests {
         defer { instantiated.queueFree() }
         assertEqual(instantiated.postInitCount, 1, "ClassDB.instantiate must deliver NOTIFICATION_POSTINITIALIZE once")
         assertTrue(instantiated.sawInitializedValue)
+    }
+
+    /// The initializer of a Swift subclass can use state that the native class makes in NOTIFICATION_POSTINITIALIZE.
+    public func testNativeSetupIsCompleteInSwiftInitializer() {
+        let layer = NativeSetupProbeLayer()
+        defer { layer.queueFree() }
+        assertEqual(layer.connectionsInInit, 1, "init() must run after the native setup")
+
+        guard let created = ClassDB.instantiate(class: "NativeSetupProbeLayer")?.asObject(NativeSetupProbeLayer.self) else {
+            fail("ClassDB.instantiate(\"NativeSetupProbeLayer\") failed")
+            return
+        }
+        defer { created.queueFree() }
+        assertEqual(created.connectionsInInit, 1, "ClassDB.instantiate must run the Swift initializer after the native setup")
+        assertEqual(created.getSignalConnectionList(signal: "renamed").size(), 1, "The native setup must run once")
+
+        // Without the native setup, Label uses a null font here and the process stops.
+        guard layer.connectionsInInit == 1, created.connectionsInInit == 1 else { return }
+        let label = ThemeInInitLabel()
+        defer { label.queueFree() }
+        assertTrue(label.heightInInit > 0, "Label must have its theme font in the Swift initializer")
+    }
+
+    /// Another extension constructs our class without the notification, then sends it. The native classes must get it once.
+    public func testCallerThatSendsPostinitializeDoesNotRepeatNativeSetup() {
+        let name = StringName("NativeSetupProbeLayer")
+        let handle: GodotNativeObjectPointer?
+        switch gi.classdb_construct_object {
+        case .v3(let construct): handle = construct(&name.content)
+        case .v2(let construct): handle = construct(&name.content)
+        }
+        guard let handle,
+              let layer: NativeSetupProbeLayer = getOrInitSwiftObject(nativeHandle: handle, ownership: .borrowed) else {
+            fail("Failed to construct NativeSetupProbeLayer")
+            return
+        }
+        defer { layer.queueFree() }
+        assertEqual(layer.getSignalConnectionList(signal: "renamed").size(), 0, "The caller sends the notification")
+        layer.notification(what: Int32(Object.notificationPostinitialize))
+        assertEqual(layer.getSignalConnectionList(signal: "renamed").size(), 1)
+    }
+
+    /// Objects that are not nodes use a mutex to protect their signals from other threads.
+    public func testConstructedObjectsHaveSignalMutex() {
+        // Godot built with `deprecated=no` has no function that makes the mutex.
+        guard gi.classdb_construct_object_postinitialized != nil else { return }
+
+        assertTrue(SignalMutexProbe.hasSignalMutex(Resource()), "A framework object must have a signal mutex")
+        assertTrue(SignalMutexProbe.hasSignalMutex(OwnershipTestResource()), "A Swift subclass must have a signal mutex")
+        guard let created = ClassDB.instantiate(class: "OwnershipTestResource")?.asObject(OwnershipTestResource.self) else {
+            fail("ClassDB.instantiate(\"OwnershipTestResource\") failed")
+            return
+        }
+        assertTrue(SignalMutexProbe.hasSignalMutex(created), "An object that Godot creates must have a signal mutex")
     }
 
     // MARK: createFunc2 / createFunc3 Variant(self) inside _notification survival test
