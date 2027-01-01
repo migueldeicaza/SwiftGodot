@@ -288,7 +288,7 @@ open class Wrapped: Equatable, Identifiable, Hashable {
     public final var handle: GodotNativeObjectPointer?
 
     private let instanceId: GDObjectInstanceID
-    private let domainId: UInt8
+    fileprivate let domainId: UInt8
     
     weak var wrapper: WrappedReference?
     
@@ -937,6 +937,7 @@ func register<T: Object>(type name: StringName, parent: StringName, type: T.Type
 
     let retained = Unmanaged<AnyObject>.passRetained(type as AnyObject)
     let classUserData = retained.toOpaque()
+    let library = extensionInterface.getLibrary()
     var nameContent = name.content
 
     switch gi.classdb_register_extension_class {
@@ -958,7 +959,7 @@ func register<T: Object>(type name: StringName, parent: StringName, type: T.Type
         info.property_get_revert_func = getRevertFunc
         info.is_exposed = 1
         info.class_userdata = classUserData
-        registerFn(extensionInterface.getLibrary(), &nameContent, &parent.content, &info)
+        registerFn(library, &nameContent, &parent.content, &info)
     case .v5(let registerFn):
         var info = GDExtensionClassCreationInfo5()
         info.create_instance_func = createFunc2(_:_:)
@@ -977,7 +978,18 @@ func register<T: Object>(type name: StringName, parent: StringName, type: T.Type
         info.property_get_revert_func = getRevertFunc
         info.is_exposed = 1
         info.class_userdata = classUserData
-        registerFn(extensionInterface.getLibrary(), &nameContent, &parent.content, &info)
+        registerFn(library, &nameContent, &parent.content, &info)
+    }
+    // These conversions call Godot, so do them before taking the lock.
+    let className = name.description
+    let parentName = parent.description
+    registrationLock.withLockVoid {
+        registeredClasses.append(RegisteredClass(
+            name: className,
+            parent: parentName,
+            library: library,
+            level: registrationLevels[OpaquePointer(library)] ?? .core
+        ))
     }
     EditorInterop.loadClassDocumentation(name: name.description, type: type)
     if var extensionInterface {
@@ -992,6 +1004,7 @@ func register<T: Object>(type name: StringName, parent: StringName, type: T.Type
 @_spi(SwiftGodotRuntimePrivate) public final class WrappedReference {
     public init(_ val: Wrapped, strong: Bool = true) {
         self.ref = val
+        self.domainId = val.domainId
         if strong {
             _ = strongify()
         }
@@ -1056,6 +1069,8 @@ func register<T: Object>(type name: StringName, parent: StringName, type: T.Type
     /// Protects `ref` and `strong`. Threads that use the same object can change them at the same time, and an
     /// unbalanced change releases the wrapper twice.
     private let lock = NIOLock()
+    /// The domain of the native object. Unlike the wrapper's own copy, this stays available after the wrapper dies.
+    fileprivate let domainId: UInt8
     private weak var ref: Wrapped?
     private var strong: Bool = false
 }
@@ -1189,18 +1204,170 @@ public func _registerEnumIfPossible<T>(_ type: T.Type) {
     // Nothing to register: the enum cannot be mapped to Godot integer constants.
 }
 
+/// Unregisters a class that was registered with `register(type:)`.
+///
+/// Some classes can't be unregistered safely when the extension is being deinitialized.
+/// SwiftGodot unregisters it as soon as it can, either after the deinitialization hook has run, or at a later level.
+///
+/// - Parameters:
+///   - type: The class to unregister.
 public func unregister<T: Object>(type: T.Type) {
-    let typeStr = String (describing: type)
+    unregisterClass(named: String(describing: type))
+}
+
+private func unregisterClass(named typeStr: String) {
+    let library = extensionInterface.getLibrary()
+    let (isOwn, isKnown) = registrationLock.withLock {
+        (registeredClasses.contains { $0.name == typeStr && $0.library == library },
+         registeredClasses.contains { $0.name == typeStr })
+    }
+    if !isOwn, isKnown {
+        // Another extension has the class. This one's registration was skipped as a duplicate.
+        return
+    }
+    let phase = currentDeinitializationPhase()
+    if isOwn, phase != .none, mustStayRegistered(typeStr, library: library, phase: phase) {
+        pd ("Not unregistering \(typeStr) yet")
+        return
+    }
     let name = StringName (typeStr)
     pd ("Unregistering \(typeStr)")
-    EditorInterop.forgetClassDocumentation(name: typeStr)
-    let library = extensionInterface.getLibrary()
     // Godot can refuse removal while subclasses are registered. Keep the methods
     // alive until Godot removes the class.
     let wasRegistered = isClassRegistered(name)
     gi.classdb_unregister_extension_class(library, &name.content)
     if wasRegistered && !isClassRegistered(name) {
+        registrationLock.withLockVoid {
+            registeredClasses.removeAll { $0.name == typeStr && $0.library == library }
+        }
+        EditorInterop.forgetClassDocumentation(name: typeStr)
         MethodOwner(library: library, className: name.content).releaseMethods()
+    }
+}
+
+/// Determines whether unregistering a class now would fail or leave objects with a dangling class.
+///
+/// Godot refuses to unregister a class that still has subclasses. It will unregister one that still has instances,
+/// but it frees the class data those instances point to, so using or releasing them afterwards reads freed memory.
+///
+/// - Parameters:
+///   - name: The name of the class.
+///   - library: The token of the extension that registered it.
+///   - phase: What the current domain's extension is being deinitialized for.
+/// - Returns: True if the class has registered subclasses or, when the engine is shutting down, instances.
+private func mustStayRegistered(
+    _ name: String,
+    library: UnsafeMutableRawPointer,
+    phase: DeinitializationPhase
+) -> Bool {
+    let hasSubclasses = registrationLock.withLock {
+        registeredClasses.contains { $0.parent == name && $0.library == library }
+    }
+    if hasSubclasses {
+        return true
+    }
+
+    // Unregistering a class drops its cached property defaults, and the deinitialization hook can drop objects too.
+    // Their releases are queued. Do them now, while the classes of those objects are still registered. This is also
+    // necessary when the engine keeps running: its next MessageQueue flush comes after the classes are gone.
+    releasePendingObjectsUntilEmpty()
+
+    // An extension that's unloaded or reloaded while the engine keeps running has to give up all its classes.
+    guard phase == .shuttingDown else { return false }
+
+    // Look only at objects of this domain. Another engine in this process can free its objects at any time, and its
+    // objects can't be instances of this engine's classes.
+    let domain = extensionInterface.getCurrenDomain()
+    let handles = tableLock.withLock {
+        liveSubtypedObjects.compactMap { handle, reference in reference.domainId == domain ? handle : nil }
+    }
+    let className = StringName(name)
+    return handles.contains { handle in
+        // Ask Godot, as the Swift wrapper of an object that Godot holds can be gone already.
+        let objectClass = StringName()
+        return gi.object_get_class_name(handle, library, &objectClass.content) != 0 && objectClass == className
+    }
+}
+
+/// What SwiftGodot is deinitializing an extension for.
+enum DeinitializationPhase {
+    /// No extension is being deinitialized.
+    case none
+    /// The extension is being unloaded or reloaded, and the engine keeps running.
+    case unloading
+    /// The engine is shutting down.
+    case shuttingDown
+}
+
+/// Protects the registration state below, because engines in the same process can use it from different threads.
+/// Do not call Godot while you hold it: Godot can call back into code that takes it again.
+private let registrationLock = NIOLock()
+
+/// The phase of each domain that has one other than `.none`. Use only under `registrationLock`.
+private var deinitializationPhases: [UInt8: DeinitializationPhase] = [:]
+
+/// The current domain's phase.
+private func currentDeinitializationPhase() -> DeinitializationPhase {
+    let domain = extensionInterface.getCurrenDomain()
+    return registrationLock.withLock { deinitializationPhases[domain] ?? .none }
+}
+
+/// Sets the current domain's phase. It is not `.none` while an extension's deinitialization hook runs and its
+/// remaining classes are unregistered.
+func setDeinitializationPhase(_ phase: DeinitializationPhase) {
+    let domain = extensionInterface.getCurrenDomain()
+    registrationLock.withLockVoid { deinitializationPhases[domain] = phase == .none ? nil : phase }
+}
+
+/// A class registered through `register(type:)`
+private struct RegisteredClass {
+    let name: String
+    let parent: String
+    /// The token of the extension that registered it.
+    let library: UnsafeMutableRawPointer
+    /// The initialization level whose deinitialization unregisters the class.
+    let level: ExtensionInitializationLevel
+}
+
+/// Classes registered through `register(type:)`, oldest first. Godot requires that subclasses
+/// be unregistered before their parents, so keeping this in order allows us to fulfill that contract.
+/// Use only under `registrationLock`.
+private var registeredClasses: [RegisteredClass] = []
+
+/// The level that a class registered now belongs to, for each extension. Keyed by its library token.
+///
+/// This is the level being initialized or, after initialization, the last one reached, but at most `.scene`.
+/// Use only under `registrationLock`.
+private var registrationLevels: [OpaquePointer: ExtensionInitializationLevel] = [:]
+
+/// Sets the level that the extension's next classes belong to, or forgets the extension if `level` is nil.
+func setRegistrationLevel(_ level: ExtensionInitializationLevel?, library: UnsafeMutableRawPointer) {
+    registrationLock.withLockVoid { registrationLevels[OpaquePointer(library)] = level }
+}
+
+/// Unregisters an extension's remaining classes from `level` or above.
+///
+/// Extensions that call `register(type:)` manually (not using our macro) rarely unregister their classes, and Godot 4.8
+/// warns at exit about every class still registered. The `#initSwiftExtension` macro's hook has unregistered most of its
+/// classes by the time this runs. That leaves the ones registered manually, and the ones that `unregister(type:)` had
+/// to leave registered.
+///
+/// A class that still has instances when the engine shuts down is left for the next level. If it has some even at
+/// `.core`, it stays registered: Godot's warning at exit is better than a crash.
+///
+/// - Parameters:
+///   - library: The token of the extension being deinitialized.
+///   - level: The level being deinitialized.
+func unregisterRemainingClasses(library: UnsafeMutableRawPointer, level: ExtensionInitializationLevel) {
+    let remaining = registrationLock.withLock {
+        registeredClasses.filter { $0.library == library && $0.level.rawValue >= level.rawValue }
+    }
+    for registered in remaining.reversed() {
+        unregisterClass(named: registered.name)
+    }
+    if level == .core {
+        // Godot frees the extension next, and can use its address for another one.
+        registrationLock.withLockVoid { registeredClasses.removeAll { $0.library == library } }
     }
 }
 

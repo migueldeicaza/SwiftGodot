@@ -2,6 +2,7 @@ extends SceneTree
 
 const A = "res://bin/LifecycleExtensionA.gdextension"
 const B = "res://bin/LifecycleExtensionB.gdextension"
+const DEFAULTS = "res://bin/LifecycleDefaultExtension.gdextension"
 var failed := false
 var leaked := false
 
@@ -63,9 +64,27 @@ func run() -> void:
     probe = null
     for frame in range(8):
         await process_frame
+    # B's copy of LifecycleShared was skipped, so unloading B must not stop A from unregistering its own.
+    check(GDExtensionManager.load_extension(A) == GDExtensionManager.LOAD_STATUS_OK, "load A again")
+    check(ClassDB.class_exists("LifecycleShared"), "shared class is absent")
     check(GDExtensionManager.unload_extension(B) == GDExtensionManager.LOAD_STATUS_OK, "unload B")
+    check(ClassDB.class_exists("LifecycleShared"), "unloading B removed A's shared class")
+    check(GDExtensionManager.unload_extension(A) == GDExtensionManager.LOAD_STATUS_OK, "unload A last")
+    check(not ClassDB.class_exists("LifecycleShared"), "shared class remains")
     check(not ClassDB.class_exists("LifecycleNodeA"), "A class remains")
     check(not ClassDB.class_exists("LifecycleProbeB"), "B class remains")
+    # Unloading drops the cached Resource default. It must be released before its class is unregistered.
+    check(GDExtensionManager.load_extension(DEFAULTS) == GDExtensionManager.LOAD_STATUS_OK, "load defaults")
+    var default_value = ClassDB.class_get_property_default_value("LifecycleDefaultNode", "data")
+    if check(default_value != null, "cached default is absent"):
+        var default_id: int = default_value.get_instance_id()
+        default_value = null
+        check(GDExtensionManager.unload_extension(DEFAULTS) == GDExtensionManager.LOAD_STATUS_OK, "unload defaults")
+        for frame in range(8):
+            await process_frame
+        check(not is_instance_id_valid(default_id), "cached default remains after unload")
+        check(not ClassDB.class_exists("LifecycleDefaultNode"), "defaults node class remains")
+        check(not ClassDB.class_exists("LifecycleDefaultResource"), "defaults resource class remains")
     if failed:
         quit(1)
     elif leaked:

@@ -7,6 +7,7 @@ let fixtureNames = [
     "LifecycleExtensionA",
     "LifecycleExtensionB",
     "LifecycleModuleExtension",
+    "LifecycleShutdownExtension",
 ]
 
 let package = Package(

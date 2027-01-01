@@ -9,4 +9,8 @@ class LifecycleProbeB: Node {
     }
 }
 
-#initSwiftExtension(cdecl: "lifecycle_b_entry_point", types: [LifecycleProbeB.self])
+/// Both extensions have a class with this name. Godot takes it from the one that loads first.
+@Godot
+class LifecycleShared: RefCounted {}
+
+#initSwiftExtension(cdecl: "lifecycle_b_entry_point", types: [LifecycleProbeB.self, LifecycleShared.self])

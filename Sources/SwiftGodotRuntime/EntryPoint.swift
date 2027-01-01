@@ -223,6 +223,7 @@ func extension_initialize(userData: UnsafeMutableRawPointer?, l: GDExtensionInit
     // not whichever extension happened to load first into this runtime.
     if let userData {
         extensionInterface.setLibrary(userData)
+        setRegistrationLevel(level, library: userData)
     }
     if level == .core {
         // A host can start another engine in this process after an earlier one shut down.
@@ -242,6 +243,11 @@ func extension_initialize(userData: UnsafeMutableRawPointer?, l: GDExtensionInit
     if level == .editor {
         // After the callback, so classes registered at the `.editor` level are included.
         EditorInterop.loadRegisteredClassDocumentation()
+        if let userData {
+            // Builds with the editor's code reach this level even when they only run the game. A class registered from
+            // now on must outlast the `.scene` hook, which can still hold instances of it, as it does in exported games.
+            setRegistrationLevel(.scene, library: userData)
+        }
     }
 }
 
@@ -273,7 +279,10 @@ func extension_deinitialize(userData: UnsafeMutableRawPointer?, l: GDExtensionIn
         // Same as on the way in: `unregister` hands this token straight back to Godot, which
         // dereferences it as the `GDExtension` that owns the class.
         extensionInterface.setLibrary(userData)
+        setDeinitializationPhase(shuttingDown ? .shuttingDown : .unloading)
         callback(level)
+        unregisterRemainingClasses(library: userData, level: level)
+        setDeinitializationPhase(.none)
     }
     if shuttingDown {
         if level == .servers {
@@ -284,9 +293,10 @@ func extension_deinitialize(userData: UnsafeMutableRawPointer?, l: GDExtensionIn
         // uninitializes the level. At `.servers`, this also releases what other threads queued before the line above.
         releasePendingObjectsUntilEmpty()
     }
-    if level == .core, let key, extensionDeInitCallbacks[key] != nil {
+    if level == .core, let userData, let key, extensionDeInitCallbacks[key] != nil {
         // Last one, remove
         extensionDeInitCallbacks.removeValue(forKey: key)
+        setRegistrationLevel(nil, library: userData)
 
         // This extension's `GDExtension` object is freed as soon as we return, so the token must
         // not outlive it. Any other extension still loaded in this runtime is a valid one to fall
