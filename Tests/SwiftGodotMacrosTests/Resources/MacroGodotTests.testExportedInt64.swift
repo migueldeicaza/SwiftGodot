@@ -67,8 +67,8 @@ class Thing: SwiftGodot.Object {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_value",
-            setterName: "set_value",
+            getterName: "swift_get_value",
+            setterName: "swift_set_value",
             getterFunction: Thing._mproxy_get_value,
             setterFunction: Thing._mproxy_set_value
         )

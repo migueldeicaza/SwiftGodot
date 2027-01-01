@@ -350,8 +350,27 @@ class GodotMacroProcessor {
             // For the case where there is no setter, set the proxySetterName to the empty string
             let proxySetterName = needsSetter ? "_mproxy_set_\(varNameWithPrefix)" : ""
             let proxyGetterName = "_mproxy_get_\(varNameWithPrefix)"
-            let setterName = "set_\(varNameWithoutPrefix.camelCaseToSnakeCase())"
-            let getterName = "get_\(varNameWithoutPrefix.camelCaseToSnakeCase())"
+            // The accessors carry a `swift_` prefix so they can't share the name of an inherited engine method.
+            // Example: `@Export var name` on a Resource would otherwise register `get_name`/`set_name`, which Godot 4.8
+            // rejects as shadowing.
+            // `swift_` was chosen over something simpler like `_` because Godot themselves could (and have) reasonably use that themselves
+            // and I felt it removes any ambiguity as to what the symbol means if the name is ever seen.
+            // In case you need to export the original accessor names, such as providing an API to GDScript or if you want to specify the accessors
+            // you can use `@Export(accessors:)` `.godot` gives plain `get_`/`set_` names. `.named` allows you to specify exactly what you want.
+            let setterName: String
+            let getterName: String
+            switch try exportAttribute.exportAccessors {
+            case .swift:
+                setterName = "swift_set_\(varNameWithoutPrefix.camelCaseToSnakeCase())"
+                getterName = "swift_get_\(varNameWithoutPrefix.camelCaseToSnakeCase())"
+            case .godot:
+                let accessorBase = try exportAttribute.explicitNameArgument ?? varNameWithoutPrefix.camelCaseToSnakeCase()
+                setterName = "set_\(accessorBase)"
+                getterName = "get_\(accessorBase)"
+            case .named(let getter, let setter):
+                setterName = setter
+                getterName = getter
+            }
             
             // Do not throw for read-only properties anymore; allow registration to proceed.
             // Keep building the args list as before.

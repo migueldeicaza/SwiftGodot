@@ -63,8 +63,8 @@ final class MyClass: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_data",
-            setterName: "set_data",
+            getterName: "swift_get_data",
+            setterName: "swift_set_data",
             getterFunction: MyClass._mproxy_get_data,
             setterFunction: MyClass._mproxy_set_data
         )

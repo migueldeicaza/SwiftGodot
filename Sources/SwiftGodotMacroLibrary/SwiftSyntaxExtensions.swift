@@ -150,6 +150,51 @@ extension AttributeSyntax {
             return expr
         }
     }
+
+    /// The naming scheme to use, `.swift` if not specified.
+    var exportAccessors: ExportAccessorsArgument {
+        get throws {
+            guard let exprSyntax = arguments?.argument(labeled: "accessors") else {
+                return .swift
+            }
+            let expression = exprSyntax.expression
+            if let member = expression.as(MemberAccessExprSyntax.self) {
+                switch member.declName.baseName.text {
+                case "godot":
+                    return .godot
+                case "swift":
+                    return .swift
+                default:
+                    break
+                }
+            } else if let call = expression.as(FunctionCallExprSyntax.self),
+                      call.calledExpression.as(MemberAccessExprSyntax.self)?.declName.baseName.text == "named",
+                      let getter = call.arguments.first(where: { $0.label?.text == "getter" })?.expression.plainStringLiteral,
+                      let setter = call.arguments.first(where: { $0.label?.text == "setter" })?.expression.plainStringLiteral,
+                      !getter.isEmpty, !setter.isEmpty {
+                return .named(getter: getter, setter: setter)
+            }
+            throw GodotMacroError.invalidExportAccessorsArgument(expression.trimmedDescription)
+        }
+    }
+}
+
+/// What `@Export(accessors:)` scheme to use
+enum ExportAccessorsArgument {
+    case swift
+    case godot
+    case named(getter: String, setter: String)
+}
+
+extension ExprSyntax {
+    /// The text of a string literal without interpolation, or `nil` for any other expression.
+    var plainStringLiteral: String? {
+        guard let literal = self.as(StringLiteralExprSyntax.self), literal.segments.count == 1,
+              let segment = literal.segments.first?.as(StringSegmentSyntax.self) else {
+            return nil
+        }
+        return segment.content.text
+    }
 }
 
 extension AttributeListSyntax {

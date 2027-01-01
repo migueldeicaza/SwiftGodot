@@ -54,9 +54,34 @@ public macro Callable(explicitName: String) = #externalMacro(module: "SwiftGodot
 /// and this is used for this.  For example the `.file` option can have a mask to select files, for example `"*.png"`
 /// - Parameter usage: The desired usage flags, applies to exported variables
 /// - Parameter explicitName:If not nil, this will be used as the property name exported to Godot exactly as written.
+/// - Parameter accessors: How the property's getter and setter methods are named in Godot; see ``ExportAccessors``.
 ///
 @attached(peer, names: prefixed(_mproxy_get_), prefixed(_mproxy_set_), arbitrary)
-public macro Export(_ hint: PropertyHint = .none, _ hintStr: String? = nil, usage: PropertyUsageFlags = .default, explicitName: String? = nil) = #externalMacro(module: "SwiftGodotMacroLibrary", type: "GodotExport")
+public macro Export(_ hint: PropertyHint = .none, _ hintStr: String? = nil, usage: PropertyUsageFlags = .default, explicitName: String? = nil, accessors: ExportAccessors = .swift) = #externalMacro(module: "SwiftGodotMacroLibrary", type: "GodotExport")
+
+/// How the accessors of an `@Export` property are named when they're registered with Godot.
+///
+/// Scripts typically read and write the property itself rather than using the accessors directly. But code that calls the
+/// accessors as methods, such as a GDScript `set_speed(2.0)` or a `Callable(object:method:)` can exist for one reason or another,
+/// so it might be more convenient to use the Godot-style names or define your own.
+public enum ExportAccessors {
+    /// `swift_get_<name>` and `swift_set_<name>`, from the Swift property name. This is the default. Godot 4.8 refuses a
+    /// method that has the name of an inherited one, and plain `get_`/`set_` names sometimes collide whenever the
+    /// property shares a name with an engine property (`name` on a Resource registers `get_name`, which is
+    /// `resource_name`'s getter).
+	/// This is the default because it's the safest against collisions, and it also makes code more self-documenting if you do have some cause
+	/// to call an accessor directly - there's no ambiguity as to where that accessor lives.
+    case swift
+    /// `get_<name>` and `set_<name>`, from the name Godot sees (`explicitName`, if given), as Godot's own classes
+    /// name them. For APIs scripts call by method, such as ports of engine modules. Godot reports an accessor that
+    /// collides with an inherited method when the class is registered (`Object 'X' already has member 'get_y'`).
+    /// You are responsible for watching for collisions, but this might be a better choice if you're providing a large API surface to GDScript
+    /// that has some reason to call accessors directly. 
+    case godot
+    /// Allows you to specify exactly what you want the accessors to be named, for non-standard naming schemes or any need I haven't thought of.
+    /// For read-only properties the `setter` is not used.
+    case named(getter: String, setter: String)
+}
 
 // MARK: - Freestanding Macros
 

@@ -32,6 +32,7 @@ enum GodotMacroError: Error, DiagnosticMessage {
     case legacySignalMacroTooManyArguments
     case illegalCallableAutoSnakeCaseArgument(String)
     case invalidExplicitNameArgument(String)
+    case invalidExportAccessorsArgument(String)
     
     var severity: DiagnosticSeverity {
         return .error
@@ -41,6 +42,8 @@ enum GodotMacroError: Error, DiagnosticMessage {
         switch self {
         case .invalidExplicitNameArgument(let expr):
             "`explicitName` \(expr) is illegal."
+        case .invalidExportAccessorsArgument(let expr):
+            "`accessors: \(expr)` is illegal. `.swift`, `.godot` or `.named(getter: \"…\", setter: \"…\")` with string literals expected."
         case .illegalCallableAutoSnakeCaseArgument(let expr):
             "`autoSnakeCase: \(expr)` is illegal. `true` or `false` expected."
         case .exportMacroOnReadonlyVariable:

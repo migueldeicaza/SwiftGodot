@@ -67,8 +67,8 @@ class Car: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_vin",
-            setterName: "set_vin",
+            getterName: "swift_get_vin",
+            setterName: "swift_set_vin",
             getterFunction: Car._mproxy_get_vin,
             setterFunction: Car._mproxy_set_vin
         )
@@ -82,8 +82,8 @@ class Car: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_year",
-            setterName: "set_year",
+            getterName: "swift_get_year",
+            setterName: "swift_set_year",
             getterFunction: Car._mproxy_get_year,
             setterFunction: Car._mproxy_set_year
         )

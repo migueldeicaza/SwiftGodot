@@ -46,8 +46,8 @@ class Legacy: Node {
                 userHintStr: nil,
                 userUsage: nil
             ),
-            getterName: "get_velocity",
-            setterName: "set_velocity",
+            getterName: "swift_get_velocity",
+            setterName: "swift_set_velocity",
             getterFunction: Legacy._mproxy_get_velocity,
             setterFunction: Legacy._mproxy_set_velocity
         )
