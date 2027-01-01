@@ -38,6 +38,10 @@ mkdir -p \
 for module in "${modules[@]}"; do
     cp -a "$artifact_directory/$module.xcframework" "$package_directory/Artifacts/"
 done
+# Force the client to read the textual interfaces, as a newer compiler would.
+# Remove compiled modules only from the temporary copies.
+find "$package_directory/Artifacts" -type f -name '*.swiftmodule' -delete
+
 cp "$root/scripts/binary-package/Package.local.swift" "$package_directory/Package.swift"
 cp "$root/scripts/binary-package/Package.client.swift" "$client_directory/Package.swift"
 cp \

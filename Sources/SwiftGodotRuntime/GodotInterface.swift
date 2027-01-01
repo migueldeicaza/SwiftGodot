@@ -5,18 +5,6 @@
 //  Created by Miguel de Icaza on 3/25/23.
 //
 
-func gmem_alloc (_ size: Int) -> UnsafeMutableRawPointer? {
-    gi.mem_alloc (size)
-}
-
-func gmem_realloc (_ ptr: UnsafeMutableRawPointer?, size: Int) -> UnsafeMutableRawPointer? {
-    return gi.mem_realloc (ptr, size)
-}
-
-func gmem_free (_ ptr: UnsafeMutableRawPointer?) {
-    return gi.mem_free (ptr)
-}
-
 func gprintError (_ description: String, message: String? = nil, function: String, file: String, line: Int32, editorNotify: Bool) {
     if let message {
         gi.print_error_with_message (description, message, function, file, line, editorNotify ? 1 : 0)

@@ -248,6 +248,13 @@ final class BuiltinMathParityTests {
 
     // MARK: - Vector3
 
+    /// Whether the engine and Swift agree on how to normalize `vector`.
+    ///
+    /// Swift follows Godot 4.7, which returns a zero vector for input that is not finite. Older engines return NaN.
+    private func engineNormalizes(_ vector: Vector3) -> Bool {
+        godotVersion >= .v4_7 || vector.isFinite()
+    }
+
     public func testVector3() {
         defer { releaseEngine() }
         var vectors = axisVectors + [Vector3(), Vector3(x: 3, y: 4, z: 0), Vector3(x: 1e-20, y: 0, z: 0), Vector3(x: .infinity, y: 0, z: 0), Vector3(x: .nan, y: 1, z: 2)]
@@ -258,7 +265,9 @@ final class BuiltinMathParityTests {
             let b = index % 3 == 0 ? a * 2.0 : (index % 3 == 1 ? -a : randomVector())
             check("Vector3.length \(a)", swift: a.length(), engine: engineCall("v3_length", Variant(a)))
             check("Vector3.distanceTo \(a) \(b)", swift: a.distanceTo(b), engine: engineCall("v3_distance_to", Variant(a), Variant(b)))
-            check("Vector3.normalized \(a)", swift: a.normalized(), engine: engineCall("v3_normalized", Variant(a)))
+            if engineNormalizes(a) {
+                check("Vector3.normalized \(a)", swift: a.normalized(), engine: engineCall("v3_normalized", Variant(a)))
+            }
             check("Vector3.angleTo \(a) \(b)", swift: a.angleTo(b), engine: engineCall("v3_angle_to", Variant(a), Variant(b)))
             if b.lengthSquared() > 0 {
                 check("Vector3.project \(a) \(b)", swift: a.project(b: b), engine: engineCall("v3_project", Variant(a), Variant(b)))
@@ -479,6 +488,9 @@ final class BuiltinMathParityTests {
         check("singular Transform3D.affineInverse", swift: Transform3D(basis: singular, origin: v).affineInverse(), engine: engineCall("t_affine_inverse", Variant(Transform3D(basis: singular, origin: v))))
         check("scaled Quaternion(from: Basis)", swift: Quaternion(from: scaled), engine: engineCall("q_from_basis", Variant(scaled)))
         check("Basis.getEuler invalid order", swift: Basis().getEuler(order: 7), engine: engineCall("b_get_euler", Variant(Basis()), Variant(Int64(7))))
-        check("Vector3.normalized infinite", swift: Vector3(x: .infinity, y: 0, z: 0).normalized(), engine: engineCall("v3_normalized", Variant(Vector3(x: .infinity, y: 0, z: 0))))
+        let infinite = Vector3(x: .infinity, y: 0, z: 0)
+        if engineNormalizes(infinite) {
+            check("Vector3.normalized infinite", swift: infinite.normalized(), engine: engineCall("v3_normalized", Variant(infinite)))
+        }
     }
 }

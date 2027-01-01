@@ -667,6 +667,13 @@ public struct GodotMacro: MemberMacro {
                 decls.append (DeclSyntax(extendedGraphemeClusterLiteral: implementedOverridesDecl))
             }
 
+            // Godot only sends notifications to classes that ask for them. See `Wrapped._overridesNotification`.
+            // Unlike `implementedOverrides`, this is also true in the editor, where notifications have always been
+            // delivered to tool and non-tool classes alike.
+            if functions.contains(where: { $0.name.text == "_notification" }) {
+                decls.append(DeclSyntax(stringLiteral: "override \(accessControlLevel) class var _overridesNotification: Bool { true }"))
+            }
+
             // Generate _before_ready() override if there are any @Rpc functions
             if let beforeReadyOverride = processor.generateBeforeReadyOverride() {
                 decls.append(DeclSyntax(stringLiteral: beforeReadyOverride))

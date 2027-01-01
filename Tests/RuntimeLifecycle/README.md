@@ -45,6 +45,10 @@ log must contain this native warning:
 Instantiated LifecycleDefaultResource used as default value for LifecycleDefaultNode's "data" property.
 ```
 
+Godot 4.8 can try to display this warning before it loads the warning icon.
+The runner accepts one nested `add_image` error immediately after this ClassDB
+warning. The log retains the complete diagnostic. Other errors fail the check.
+
 This fixture uses a manual entry point, as the ManualExtension sample does.
 It registers the Resource before the Node at the scene initialization stage.
 Its deinitialization hook leaves both classes registered. Thus Godot releases

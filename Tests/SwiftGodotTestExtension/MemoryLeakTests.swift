@@ -377,6 +377,8 @@ class GodotEncoder: Encoder {
 
 @SwiftGodotTestSuite
 final class MemoryLeakTests {
+    public static var registeredTypes: [Object.Type] { [TestPropList.self] }
+
     /// Check that `body` doesn't leak. Or ensure that something is leaking, if `useUnoReverseCard` is true
     @discardableResult
     func checkLeaks(useUnoReverseCard: Bool = false, _ body: () -> Void) -> Double {
@@ -916,13 +918,15 @@ final class MemoryLeakTests {
     }
     
     public func test_propertylist_leaks() {
-        let node  = TestPropList()
+        let node = TestPropList()
+        defer { node.queueFree() }
+        assertTrue(node.propertyCanRevert(property: "Special"))
         checkLeaks {
-             _ = node.getPropertyList()
+            _ = node.getPropertyList()
             _ = node.propertyCanRevert(property: "Special")
             _ = node.propertyGetRevert(property: "Special")
             _ = node.get(property: "Special")
-             node.set(property: "Special", value: Variant(100))
+            node.set(property: "Special", value: Variant(100))
         }
-	}
+    }
 }

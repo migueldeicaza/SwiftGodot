@@ -332,15 +332,24 @@ func generateMethods (_ p: Printer,
     }
     
     if virtuals.count > 0 {
-        p ("@_spi(SwiftGodotRuntimePrivate) open override class func getVirtualDispatcher(name: StringName) -> GDExtensionClassCallVirtual?"){
+        p ("@_spi(SwiftGodotRuntimePrivate) open override class func getVirtualDispatcher(name: StringName, hash: UInt32) -> Wrapped.VirtualDispatcher?"){
             p ("guard implementedOverrides().contains(name) else { return nil }")
             p ("switch name.description") {
                 for name in virtuals.keys.sorted() {
+                    let (_, method) = virtuals[name]!
+                    let proxy = "_\(cdef.name)_proxy\(name)"
                     p ("case \"\(name)\":")
-                    p ("    return _\(cdef.name)_proxy\(name)")
+                    if let hash = method.hash {
+                        let expected = UInt32(truncatingIfNeeded: hash)
+                        p ("    if hash == \(expected) { return \(proxy) }")
+                        p ("    _warnSkippedVirtualOverride(className: \"\(cdef.name)\", methodName: \"\(name)\", expectedHash: \(expected), actualHash: hash)")
+                        p ("    return nil")
+                    } else {
+                        p ("    return \(proxy)")
+                    }
                 }
                 p ("default:")
-                p ("    return super.getVirtualDispatcher (name: name)")
+                p ("    return super.getVirtualDispatcher (name: name, hash: hash)")
             }
         }
     }
@@ -354,7 +363,7 @@ func generateConstants (_ p: Printer,
     
     for constant in constants {
         doc (p, cdef, constant.description)
-        p ("public static let \(snakeToCamel (constant.name)) = \(constant.value)")
+        p ("@_alwaysEmitIntoClient public static var \(snakeToCamel (constant.name)): Int { \(constant.value) }")
     }
 }
 func generateProperties (_ p: Printer,
@@ -368,6 +377,7 @@ func generateProperties (_ p: Printer,
 
     func findMethod (forProperty: JGodotProperty, startAt: JGodotExtensionAPIClass, name: String, resolvedName: inout String, argName: inout String) -> JGodotClassMethod? {
         if let here = methods.first(where: { $0.name == name}) {
+            resolvedName = propertyAccessorName(className: startAt.name, methodName: name)
             return here
         }
         var cdef: JGodotExtensionAPIClass? = startAt
@@ -386,6 +396,7 @@ func generateProperties (_ p: Printer,
                 // Now, if the parent class has a property referencing this,
                 // we use the mapped name, otherwise, we use the raw name
                 if cdef.properties?.contains(where: { $0.getter == there.name || $0.setter == there.name }) ?? false {
+                    resolvedName = propertyAccessorName(className: cdef.name, methodName: name)
                     return there
                 }
                 resolvedName = godotMethodToSwift (there.name)
@@ -483,23 +494,17 @@ func generateProperties (_ p: Printer,
         if property.description != "" {
             doc (p, cdef, property.description)
         }
+        p ("@_alwaysEmitIntoClient")
         p ("\(asSingleton ? "static" : "final") public var \(godotPropertyToSwift (property.name, inClass: cdef.name)): \(type!)"){
-            p ("get"){
-                p ("return \(getterName) (\(gettterArgName)\(access))")
-            }
+            p ("get { \(getterName) (\(gettterArgName)\(access)) }")
             referencedMethods.insert (property.getter)
             if let setter = property.setter {
-                p ("set") {
-                    var value = "newValue"
-                    if type == "StringName" && setterMethod?.arguments![0].type == "String" {
-                        value = "String (newValue)"
-                    }
-                    var ignore = ""
-                    if setterMethod?.returnValue != nil {
-                        ignore = "_ = "
-                    }
-                    p ("\(ignore)\(setterName) (\(access)\(access != "" ? ", " : "")\(setterArgName)\(value))")
+                var value = "newValue"
+                if type == "StringName" && setterMethod?.arguments![0].type == "String" {
+                    value = "String (newValue)"
                 }
+                let ignore = setterMethod?.returnValue != nil ? "_ = " : ""
+                p ("set { \(ignore)\(setterName) (\(access)\(access != "" ? ", " : "")\(setterArgName)\(value)) }")
                 referencedMethods.insert (setter)
             }
         }
@@ -555,7 +560,7 @@ func generateSignals (_ p: Printer,
         doc (p, cdef, "obj.\(signalName).connect {\(lambdaSig)")
         p ("///    print (\"caught signal\")\n/// }")
         doc (p, cdef, "```")
-        p ("public var \(signalName): \(signalProxyType) { \(signalProxyType) (target: self, signalName: \"\(signal.name)\") }")
+        p ("@_alwaysEmitIntoClient final public var \(signalName): \(signalProxyType) { \(signalProxyType) (target: self, signalName: \"\(signal.name)\") }")
         p ("")
     }
 }
@@ -673,8 +678,11 @@ func processClass (cdef: JGodotExtensionAPIClass, outputDir: String?) async {
             public required init(_ context: InitContext) {
                 super.init(context)
 
-                if context.origin.takesInitialReference {
+                if context.takesInitialReference {
                     _ = initRef()
+                }
+                if context.notifyPostinitialize {
+                    _notifyPostinitialize(self)
                 }
             }
             """)
@@ -707,7 +715,7 @@ func processClass (cdef: JGodotExtensionAPIClass, outputDir: String?) async {
                     // The native object stays alive until the queued release runs.
                     // Remove it from ResourceCache now so a reload parses the file again.
                     if !isFrameworkWrapper(type(of: self)), getReferenceCount() == 1 {
-                        set_path("")
+                        _Resource_set_path("")
                     }
                 }
                 """)

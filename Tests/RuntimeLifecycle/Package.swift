@@ -15,7 +15,7 @@ let package = Package(
     products: fixtureNames.map {
         .library(name: $0, type: .dynamic, targets: [$0])
     },
-    dependencies: [.package(path: "../..")],
+    dependencies: [.package(name: "SwiftGodot", path: "../..")],
     targets: fixtureNames.map {
         .target(
             name: $0,

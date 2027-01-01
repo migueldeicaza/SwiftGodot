@@ -16,6 +16,14 @@ FIXTURES = Path(__file__).resolve().parents[1] / "Tests" / "RuntimeLifecycle"
 LIBRARY_SUFFIXES = (".dylib", ".so", ".dll")
 DEFAULTS_WARNING = ('Instantiated LifecycleDefaultResource used as default value for '
                     'LifecycleDefaultNode\'s "data" property.')
+# Godot 4.8 can display this warning before the editor loads its warning icon.
+# Match only the nested error that follows this specific ClassDB warning.
+DEFAULTS_ICON_ERROR = re.compile(
+    r"WARNING: " + re.escape(DEFAULTS_WARNING) + r"\n"
+    r" +at: _class_get_cached_default_property_value \(core/object/class_db\.cpp:\d+\)\n"
+    r"While attempting to print an error, another error was printed:\n"
+    r'ERROR: Condition "p_image\.is_null\(\)" is true\.\n'
+    r" +at: add_image \(scene/gui/rich_text_label\.cpp:\d+\)")
 MODULES_READY = "LIFECYCLE_MODULES_READY"
 EXTENSIONS = {"defaults": ["LifecycleDefaultExtension"],
               "unload": ["LifecycleExtensionA", "LifecycleExtensionB"],
@@ -146,7 +154,10 @@ def run_scenario(args, scenario, binaries):
         unrelated_failure = bool(re.search(
             r"SCRIPT ERROR|Parse Error|LIFECYCLE_FAILURE|Error loading extension|Can't open dynamic library",
             output, re.IGNORECASE))
-        for line in output.splitlines():
+        diagnostics = output
+        if scenario == "defaults" and "Godot Engine v4.8." in output:
+            diagnostics = DEFAULTS_ICON_ERROR.sub("", output, count=1)
+        for line in diagnostics.splitlines():
             if line.startswith("ERROR:"):
                 expected_leak_error = (scenario == "unload" and args.expect_unload_leak and
                                        ("LIFECYCLE_LEAK:" in line or
