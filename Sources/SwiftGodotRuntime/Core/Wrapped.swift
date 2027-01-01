@@ -982,6 +982,7 @@ func register<T: Object>(type name: StringName, parent: StringName, type: T.Type
     }
     registeredClasses.append(RegisteredClass(
         name: name.description,
+        parent: parent.description,
         library: library,
         level: registrationLevels[OpaquePointer(library)] ?? .core
     ))
@@ -1195,48 +1196,111 @@ public func _registerEnumIfPossible<T>(_ type: T.Type) {
     // Nothing to register: the enum cannot be mapped to Godot integer constants.
 }
 
+/// Unregisters a class that was registered with `register(type:)`.
+///
+/// Some classes can't be unregistered safely when the extension is being deinitialized.
+/// SwiftGodot unregisters it as soon as it can, either after the deinitialization hook has run, or at a later level.
+///
+/// - Parameters:
+///   - type: The class to unregister.
 public func unregister<T: Object>(type: T.Type) {
     unregisterClass(named: String(describing: type))
 }
 
 private func unregisterClass(named typeStr: String) {
+    let library = extensionInterface.getLibrary()
+    let isOwn = registeredClasses.contains { $0.name == typeStr && $0.library == library }
+    if !isOwn, registeredClasses.contains(where: { $0.name == typeStr }) {
+        // Another extension has the class. This one's registration was skipped as a duplicate.
+        return
+    }
+    if isOwn, deinitializationPhase != .none, mustStayRegistered(typeStr, library: library) {
+        pd ("Not unregistering \(typeStr) yet")
+        return
+    }
     let name = StringName (typeStr)
     pd ("Unregistering \(typeStr)")
-    registeredClasses.removeAll { $0.name == typeStr }
-    EditorInterop.forgetClassDocumentation(name: typeStr)
-    let library = extensionInterface.getLibrary()
     // Godot can refuse removal while subclasses are registered. Keep the methods
     // alive until Godot removes the class.
     let wasRegistered = isClassRegistered(name)
     gi.classdb_unregister_extension_class(library, &name.content)
     if wasRegistered && !isClassRegistered(name) {
+        registeredClasses.removeAll { $0.name == typeStr && $0.library == library }
+        EditorInterop.forgetClassDocumentation(name: typeStr)
         MethodOwner(library: library, className: name.content).releaseMethods()
     }
 }
 
+/// Determin whether unregistering a class now would fail or leave objects with a dangling class.
+///
+/// Godot refuses to unregister a class that still has subclasses. It will unregister one that still has instances,
+/// but it frees the class data those instances point to, so using or releasing them afterwards reads freed memory.
+///
+/// - Parameters:
+///   - name: The name of the class.
+///   - library: The token of the extension that registered it.
+/// - Returns: True if the class has registered subclasses or, when the engine is shutting down, instances.
+private func mustStayRegistered(_ name: String, library: UnsafeMutableRawPointer) -> Bool {
+    if registeredClasses.contains(where: { $0.parent == name && $0.library == library }) {
+        return true
+    }
+    // An extension that's unloaded or reloaded while the engine keeps running has to give up all its classes.
+    guard deinitializationPhase == .shuttingDown else { return false }
+
+    // Unregistering a class drops its cached property defaults, and the deinitialization hook can drop objects too.
+    // Their releases are queued. Do them now, while the classes of those objects are still registered.
+    releasePendingObjectsUntilEmpty()
+
+    let handles = tableLock.withLock { Array(liveSubtypedObjects.keys) }
+    let className = StringName(name)
+    return handles.contains { handle in
+        // Ask Godot, as the Swift wrapper of an object that Godot holds can be gone already.
+        let objectClass = StringName()
+        return gi.object_get_class_name(handle, library, &objectClass.content) != 0 && objectClass == className
+    }
+}
+
+/// What SwiftGodot is deinitializing an extension for.
+enum DeinitializationPhase {
+    /// No extension is being deinitialized.
+    case none
+    /// The extension is being unloaded or reloaded, and the engine keeps running.
+    case unloading
+    /// The engine is shutting down.
+    case shuttingDown
+}
+
+/// Set while an extension's deinitialization hook runs and its remaining classes are unregistered.
+var deinitializationPhase = DeinitializationPhase.none
+
 /// A class registered through `register(type:)`
 private struct RegisteredClass {
     let name: String
+    let parent: String
     /// The token of the extension that registered it.
     let library: UnsafeMutableRawPointer
-    /// The initialization level the extension was at when it registered the class.
+    /// The initialization level whose deinitialization unregisters the class.
     let level: ExtensionInitializationLevel
 }
 
 /// Classes registered through `register(type:)`, oldest first. Godot requires that subclasses
-/// be unregistered before their parents, so keeping this in order allows us to fullfil that contract.
+/// be unregistered before their parents, so keeping this in order allows us to fulfill that contract.
 private var registeredClasses: [RegisteredClass] = []
 
-/// The most recently reached initialization level for each extension. Keyed by its library token.
-/// A class registered after initialization belongs to the last level reached.
+/// The level that a class registered now belongs to, for each extension. Keyed by its library token.
+///
+/// This is the level being initialized or, after initialization, the last one reached, but at most `.scene`.
 var registrationLevels: [OpaquePointer: ExtensionInitializationLevel] = [:]
 
-/// Unregisters extension's remaining class registrations from `level` or above
+/// Unregisters an extension's remaining classes from `level` or above.
 ///
 /// Extensions that call `register(type:)` manually (not using our macro) rarely unregister their classes, and Godot 4.8
-/// warns at exit about every class still registered. The `#initSwiftExtension` macro's hook has
-/// unregistered its classes by the time this runs, so we expect the only remaining classes at this point are those
-/// that were manually registered. If the extension doesn't use the macro at all of course, that may be all of them!
+/// warns at exit about every class still registered. The `#initSwiftExtension` macro's hook has unregistered most of its
+/// classes by the time this runs. That leaves the ones registered manually, and the ones that `unregister(type:)` had
+/// to leave registered.
+///
+/// A class that still has instances when the engine shuts down is left for the next level. If it has some even at
+/// `.core`, it stays registered: Godot's warning at exit is better than a crash.
 ///
 /// - Parameters:
 ///   - library: The token of the extension being deinitialized.
@@ -1245,6 +1309,10 @@ func unregisterRemainingClasses(library: UnsafeMutableRawPointer, level: Extensi
     let remaining = registeredClasses.filter { $0.library == library && $0.level.rawValue >= level.rawValue }
     for registered in remaining.reversed() {
         unregisterClass(named: registered.name)
+    }
+    if level == .core {
+        // Godot frees the extension next, and can use its address for another one.
+        registeredClasses.removeAll { $0.library == library }
     }
 }
 

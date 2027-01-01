@@ -9,4 +9,17 @@ class LifecycleNodeA: Node {
     }
 }
 
-#initSwiftExtension(cdecl: "lifecycle_a_entry_point", types: [LifecycleNodeA.self])
+/// Both extensions have a class with this name. Godot takes it from the one that loads first.
+@Godot
+class LifecycleShared: RefCounted {}
+
+#initSwiftExtension(
+    cdecl: "lifecycle_a_entry_point",
+    types: [LifecycleNodeA.self],
+    hookMethod: { level, initializing in
+        // Nothing here unregisters this class, so SwiftGodot must.
+        if initializing && level == .scene {
+            register(type: LifecycleShared.self)
+        }
+    }
+)

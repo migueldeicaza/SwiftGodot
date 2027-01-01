@@ -243,6 +243,11 @@ func extension_initialize(userData: UnsafeMutableRawPointer?, l: GDExtensionInit
     if level == .editor {
         // After the callback, so classes registered at the `.editor` level are included.
         EditorInterop.loadRegisteredClassDocumentation()
+        if let userData {
+            // Builds with the editor's code reach this level even when they only run the game. A class registered from
+            // now on must outlast the `.scene` hook, which can still hold instances of it, as it does in exported games.
+            registrationLevels[OpaquePointer(userData)] = .scene
+        }
     }
 }
 
@@ -274,14 +279,10 @@ func extension_deinitialize(userData: UnsafeMutableRawPointer?, l: GDExtensionIn
         // Same as on the way in: `unregister` hands this token straight back to Godot, which
         // dereferences it as the `GDExtension` that owns the class.
         extensionInterface.setLibrary(userData)
+        deinitializationPhase = shuttingDown ? .shuttingDown : .unloading
         callback(level)
-        if shuttingDown {
-            // When shutting down the callback can drop the last references to objects of this level's classes, and
-            // their releases are queued. Release them while the classes are still registered. Releasing an
-            // object whose class is already unregistered fails ("Cannot get class").
-            releasePendingObjectsUntilEmpty()
-        }
         unregisterRemainingClasses(library: userData, level: level)
+        deinitializationPhase = .none
     }
     if shuttingDown {
         if level == .servers {

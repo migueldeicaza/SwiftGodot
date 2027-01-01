@@ -63,7 +63,13 @@ func run() -> void:
     probe = null
     for frame in range(8):
         await process_frame
+    # B's copy of LifecycleShared was skipped, so unloading B must not stop A from unregistering its own.
+    check(GDExtensionManager.load_extension(A) == GDExtensionManager.LOAD_STATUS_OK, "load A again")
+    check(ClassDB.class_exists("LifecycleShared"), "shared class is absent")
     check(GDExtensionManager.unload_extension(B) == GDExtensionManager.LOAD_STATUS_OK, "unload B")
+    check(ClassDB.class_exists("LifecycleShared"), "unloading B removed A's shared class")
+    check(GDExtensionManager.unload_extension(A) == GDExtensionManager.LOAD_STATUS_OK, "unload A last")
+    check(not ClassDB.class_exists("LifecycleShared"), "shared class remains")
     check(not ClassDB.class_exists("LifecycleNodeA"), "A class remains")
     check(not ClassDB.class_exists("LifecycleProbeB"), "B class remains")
     if failed:
