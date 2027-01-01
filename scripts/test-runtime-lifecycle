@@ -26,7 +26,7 @@ DEFAULTS_ICON_ERROR = re.compile(
     r" +at: add_image \(scene/gui/rich_text_label\.cpp:\d+\)")
 MODULES_READY = "LIFECYCLE_MODULES_READY"
 EXTENSIONS = {"defaults": ["LifecycleDefaultExtension"],
-              "unload": ["LifecycleExtensionA", "LifecycleExtensionB"],
+              "unload": ["LifecycleExtensionA", "LifecycleExtensionB", "LifecycleDefaultExtension"],
               "modules": ["LifecycleModuleExtension"],
               "shutdown": ["LifecycleShutdownExtension"],
               "kept": ["LifecycleDefaultExtension"]}

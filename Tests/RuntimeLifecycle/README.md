@@ -74,7 +74,10 @@ loaded again.
 Both extensions also have a class named `LifecycleShared`. Godot takes it from A,
 which loads first, and SwiftGodot skips the one from B. When B is unloaded before
 A, the class must remain until A is unloaded.
-At the end, A and B are unloaded. All their classes must be absent from ClassDB.
+Then A and B are unloaded. All their classes must be absent from ClassDB.
+At the end, the check loads `LifecycleDefaultExtension`, reads the cached Resource
+default of its Node class, and unloads it. SwiftGodot must release that Resource
+before it unregisters the Resource class, although the engine keeps running.
 The log must contain `LIFECYCLE_UNLOAD_OK`.
 The runner also rejects any native ObjectDB leak warning from this check.
 
