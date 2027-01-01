@@ -349,7 +349,13 @@ public enum ObjectConstructionInterface {
     case v2(GDExtensionInterfaceClassdbConstructObject2)
 }
 
-@_spi(SwiftGodotRuntimePrivate) public struct GodotInterface {
+/// Functions exposed by GDExtension, resolved once at startup into `gi`.
+///
+/// This is a class rather than a struct because every engine call reads one function from `gi`.
+/// When `gi` was a struct, code in other modules (all generated bindings) copied the whole struct out of the global to read it.
+/// The struct about 800 bytes, plus retains of `godotVersion`'s strings, on every call. Through a class reference, a
+/// read is one pointer load and one field load.
+@_spi(SwiftGodotRuntimePrivate) public final class GodotInterface {
     public let  godotVersion: GodotVersion
 
     public let  print_error: GDExtensionInterfacePrintError
@@ -494,8 +500,210 @@ public enum ObjectConstructionInterface {
     public let editor_help_load_xml_from_utf8_chars_and_len: GDExtensionsInterfaceEditorHelpLoadXmlFromUtf8CharsAndLen?
     /// Godot 4.5 and later.
     public let register_main_loop_callbacks: GDExtensionInterfaceRegisterMainLoopCallbacks?
+
+    /// Gives us the memberwise initializer a struct would've gotten. Called by `resolveGodotInterface`
+    init(
+        godotVersion: GodotVersion,
+        print_error: GDExtensionInterfacePrintError,
+        print_error_with_message: GDExtensionInterfacePrintErrorWithMessage,
+        print_warning: GDExtensionInterfacePrintWarning,
+        print_warning_with_message: GDExtensionInterfacePrintWarningWithMessage,
+        print_script_error: GDExtensionInterfacePrintScriptError,
+        print_script_error_with_message: GDExtensionInterfacePrintScriptErrorWithMessage,
+        string_new_with_utf8_chars: GDExtensionInterfaceStringNewWithUtf8Chars,
+        string_to_utf8_chars: GDExtensionInterfaceStringToUtf8Chars,
+        string_name_new_with_latin1_chars: GDExtensionInterfaceStringNameNewWithLatin1Chars,
+        get_native_struct_size: GDExtensionInterfaceGetNativeStructSize,
+        classdb_construct_object: ObjectConstructionInterface,
+        classdb_get_method_bind: GDExtensionInterfaceClassdbGetMethodBind,
+        classdb_get_class_tag: GDExtensionInterfaceClassdbGetClassTag?,
+        classdb_register_extension_class: ClassRegistrationInterface,
+        classdb_register_extension_class_signal: GDExtensionInterfaceClassdbRegisterExtensionClassSignal,
+        classdb_register_extension_class_method: GDExtensionInterfaceClassdbRegisterExtensionClassMethod,
+        classdb_register_extension_class_property: GDExtensionInterfaceClassdbRegisterExtensionClassProperty,
+        classdb_register_extension_class_property_group: GDExtensionInterfaceClassdbRegisterExtensionClassPropertyGroup,
+        classdb_register_extension_class_property_subgroup: GDExtensionInterfaceClassdbRegisterExtensionClassPropertySubgroup,
+        classdb_register_extension_class_integer_constant: GDExtensionInterfaceClassdbRegisterExtensionClassIntegerConstant,
+        classdb_unregister_extension_class: GDExtensionInterfaceClassdbUnregisterExtensionClass,
+        object_set_instance: GDExtensionInterfaceObjectSetInstance,
+        object_get_instance_binding: GDExtensionInterfaceObjectGetInstanceBinding,
+        object_get_instance_from_id: GDExtensionInterfaceObjectGetInstanceFromId,
+        object_get_instance_id: GDExtensionInterfaceObjectGetInstanceId,
+        object_set_instance_binding: GDExtensionInterfaceObjectSetInstanceBinding,
+        object_free_instance_binding: GDExtensionInterfaceObjectFreeInstanceBinding,
+        object_get_class_name: GDExtensionInterfaceObjectGetClassName,
+        object_method_bind_ptrcall: GDExtensionInterfaceObjectMethodBindPtrcall,
+        object_destroy: GDExtensionInterfaceObjectDestroy,
+        object_has_script_method: GDExtensionInterfaceObjectHasScriptMethod?,
+        object_call_script_method: GDExtensionInterfaceObjectCallScriptMethod?,
+        script_instance_create3: GDExtensionInterfaceScriptInstanceCreate3,
+        placeholder_script_instance_create: GDExtensionInterfacePlaceHolderScriptInstanceCreate,
+        placeholder_script_instance_update: GDExtensionInterfacePlaceHolderScriptInstanceUpdate,
+        global_get_singleton: GDExtensionInterfaceGlobalGetSingleton,
+        ref_get_object: GDExtensionInterfaceRefGetObject,
+        ref_set_object: GDExtensionInterfaceRefSetObject,
+        object_method_bind_call: GDExtensionInterfaceObjectMethodBindCall,
+        variant_new_nil: GDExtensionInterfaceVariantNewNil,
+        variant_new_copy: @convention(c) (UnsafeMutableRawPointer?, UnsafeRawPointer?) -> Void,
+        variant_evaluate: GDExtensionInterfaceVariantEvaluate,
+        variant_hash: GDExtensionInterfaceVariantHash,
+        variant_destroy: @convention(c) (UnsafeMutableRawPointer?) -> Void,
+        variant_get: GDExtensionInterfaceVariantGet,
+        variant_set: GDExtensionInterfaceVariantSet,
+        variant_get_type: GDExtensionInterfaceVariantGetType,
+        variant_get_type_name: GDExtensionInterfaceVariantGetTypeName,
+        variant_stringify: GDExtensionInterfaceVariantStringify,
+        variant_call: GDExtensionInterfaceVariantCall,
+        variant_call_static: GDExtensionInterfaceVariantCallStatic,
+        variant_get_indexed: GDExtensionInterfaceVariantGetIndexed,
+        variant_set_indexed: GDExtensionInterfaceVariantSetIndexed,
+        variant_construct: GDExtensionInterfaceVariantConstruct,
+        variant_get_ptr_constructor: GDExtensionInterfaceVariantGetPtrConstructor,
+        variant_get_ptr_builtin_method: GDExtensionInterfaceVariantGetPtrBuiltinMethod,
+        variant_get_ptr_operator_evaluator: GDExtensionInterfaceVariantGetPtrOperatorEvaluator,
+        variant_get_ptr_utility_function: GDExtensionInterfaceVariantGetPtrUtilityFunction,
+        variant_get_ptr_destructor: GDExtensionInterfaceVariantGetPtrDestructor,
+        variant_get_ptr_indexed_getter: GDExtensionInterfaceVariantGetPtrIndexedGetter,
+        variant_get_ptr_indexed_setter: GDExtensionInterfaceVariantGetPtrIndexedSetter,
+        variant_get_ptr_keyed_checker: GDExtensionInterfaceVariantGetPtrKeyedChecker,
+        variant_get_ptr_keyed_getter: GDExtensionInterfaceVariantGetPtrKeyedGetter,
+        variant_get_ptr_keyed_setter: GDExtensionInterfaceVariantGetPtrKeyedSetter,
+        variant_get_named: GDExtensionInterfaceVariantGetNamed,
+        get_variant_from_type_constructor: GDExtensionInterfaceGetVariantFromTypeConstructor,
+        get_variant_to_type_constructor: GDExtensionInterfaceGetVariantToTypeConstructor,
+        array_operator_index: GDExtensionInterfaceArrayOperatorIndex,
+        array_set_typed: GDExtensionInterfaceArraySetTyped,
+        packed_string_array_operator_index: GDExtensionInterfacePackedStringArrayOperatorIndex,
+        packed_string_array_operator_index_const: GDExtensionInterfacePackedStringArrayOperatorIndexConst,
+        packed_byte_array_operator_index: GDExtensionInterfacePackedByteArrayOperatorIndex,
+        packed_byte_array_operator_index_const: GDExtensionInterfacePackedByteArrayOperatorIndexConst,
+        packed_color_array_operator_index: GDExtensionInterfacePackedColorArrayOperatorIndex,
+        packed_color_array_operator_index_const: GDExtensionInterfacePackedColorArrayOperatorIndexConst,
+        packed_float32_array_operator_index: GDExtensionInterfacePackedFloat32ArrayOperatorIndex,
+        packed_float32_array_operator_index_const: GDExtensionInterfacePackedFloat32ArrayOperatorIndexConst,
+        packed_float64_array_operator_index: GDExtensionInterfacePackedFloat64ArrayOperatorIndex,
+        packed_float64_array_operator_index_const: GDExtensionInterfacePackedFloat64ArrayOperatorIndexConst,
+        packed_int32_array_operator_index: GDExtensionInterfacePackedInt32ArrayOperatorIndex,
+        packed_int32_array_operator_index_const: GDExtensionInterfacePackedInt32ArrayOperatorIndexConst,
+        packed_int64_array_operator_index: GDExtensionInterfacePackedInt64ArrayOperatorIndex,
+        packed_int64_array_operator_index_const: GDExtensionInterfacePackedInt64ArrayOperatorIndexConst,
+        packed_vector2_array_operator_index: GDExtensionInterfacePackedVector2ArrayOperatorIndex,
+        packed_vector2_array_operator_index_const: GDExtensionInterfacePackedVector2ArrayOperatorIndexConst,
+        packed_vector3_array_operator_index: GDExtensionInterfacePackedVector3ArrayOperatorIndex,
+        packed_vector3_array_operator_index_const: GDExtensionInterfacePackedVector3ArrayOperatorIndexConst,
+        packed_vector4_array_operator_index: GDExtensionInterfacePackedVector4ArrayOperatorIndex?,
+        packed_vector4_array_operator_index_const: GDExtensionInterfacePackedVector4ArrayOperatorIndexConst?,
+        callable_custom_create2: GDExtensionInterfaceCallableCustomCreate2,
+        editor_add_plugin: GDExtensionInterfaceEditorAddPlugin,
+        editor_remove_plugin: GDExtensionInterfaceEditorRemovePlugin,
+        get_library_path: GDExtensionInterfaceGetLibraryPath,
+        editor_help_load_xml_from_utf8_chars: GDExtensionsInterfaceEditorHelpLoadXmlFromUtf8Chars?,
+        editor_help_load_xml_from_utf8_chars_and_len: GDExtensionsInterfaceEditorHelpLoadXmlFromUtf8CharsAndLen?,
+        register_main_loop_callbacks: GDExtensionInterfaceRegisterMainLoopCallbacks?
+    ) {
+        self.godotVersion = godotVersion
+        self.print_error = print_error
+        self.print_error_with_message = print_error_with_message
+        self.print_warning = print_warning
+        self.print_warning_with_message = print_warning_with_message
+        self.print_script_error = print_script_error
+        self.print_script_error_with_message = print_script_error_with_message
+        self.string_new_with_utf8_chars = string_new_with_utf8_chars
+        self.string_to_utf8_chars = string_to_utf8_chars
+        self.string_name_new_with_latin1_chars = string_name_new_with_latin1_chars
+        self.get_native_struct_size = get_native_struct_size
+        self.classdb_construct_object = classdb_construct_object
+        self.classdb_get_method_bind = classdb_get_method_bind
+        self.classdb_get_class_tag = classdb_get_class_tag
+        self.classdb_register_extension_class = classdb_register_extension_class
+        self.classdb_register_extension_class_signal = classdb_register_extension_class_signal
+        self.classdb_register_extension_class_method = classdb_register_extension_class_method
+        self.classdb_register_extension_class_property = classdb_register_extension_class_property
+        self.classdb_register_extension_class_property_group = classdb_register_extension_class_property_group
+        self.classdb_register_extension_class_property_subgroup = classdb_register_extension_class_property_subgroup
+        self.classdb_register_extension_class_integer_constant = classdb_register_extension_class_integer_constant
+        self.classdb_unregister_extension_class = classdb_unregister_extension_class
+        self.object_set_instance = object_set_instance
+        self.object_get_instance_binding = object_get_instance_binding
+        self.object_get_instance_from_id = object_get_instance_from_id
+        self.object_get_instance_id = object_get_instance_id
+        self.object_set_instance_binding = object_set_instance_binding
+        self.object_free_instance_binding = object_free_instance_binding
+        self.object_get_class_name = object_get_class_name
+        self.object_method_bind_ptrcall = object_method_bind_ptrcall
+        self.object_destroy = object_destroy
+        self.object_has_script_method = object_has_script_method
+        self.object_call_script_method = object_call_script_method
+        self.script_instance_create3 = script_instance_create3
+        self.placeholder_script_instance_create = placeholder_script_instance_create
+        self.placeholder_script_instance_update = placeholder_script_instance_update
+        self.global_get_singleton = global_get_singleton
+        self.ref_get_object = ref_get_object
+        self.ref_set_object = ref_set_object
+        self.object_method_bind_call = object_method_bind_call
+        self.variant_new_nil = variant_new_nil
+        self.variant_new_copy = variant_new_copy
+        self.variant_evaluate = variant_evaluate
+        self.variant_hash = variant_hash
+        self.variant_destroy = variant_destroy
+        self.variant_get = variant_get
+        self.variant_set = variant_set
+        self.variant_get_type = variant_get_type
+        self.variant_get_type_name = variant_get_type_name
+        self.variant_stringify = variant_stringify
+        self.variant_call = variant_call
+        self.variant_call_static = variant_call_static
+        self.variant_get_indexed = variant_get_indexed
+        self.variant_set_indexed = variant_set_indexed
+        self.variant_construct = variant_construct
+        self.variant_get_ptr_constructor = variant_get_ptr_constructor
+        self.variant_get_ptr_builtin_method = variant_get_ptr_builtin_method
+        self.variant_get_ptr_operator_evaluator = variant_get_ptr_operator_evaluator
+        self.variant_get_ptr_utility_function = variant_get_ptr_utility_function
+        self.variant_get_ptr_destructor = variant_get_ptr_destructor
+        self.variant_get_ptr_indexed_getter = variant_get_ptr_indexed_getter
+        self.variant_get_ptr_indexed_setter = variant_get_ptr_indexed_setter
+        self.variant_get_ptr_keyed_checker = variant_get_ptr_keyed_checker
+        self.variant_get_ptr_keyed_getter = variant_get_ptr_keyed_getter
+        self.variant_get_ptr_keyed_setter = variant_get_ptr_keyed_setter
+        self.variant_get_named = variant_get_named
+        self.get_variant_from_type_constructor = get_variant_from_type_constructor
+        self.get_variant_to_type_constructor = get_variant_to_type_constructor
+        self.array_operator_index = array_operator_index
+        self.array_set_typed = array_set_typed
+        self.packed_string_array_operator_index = packed_string_array_operator_index
+        self.packed_string_array_operator_index_const = packed_string_array_operator_index_const
+        self.packed_byte_array_operator_index = packed_byte_array_operator_index
+        self.packed_byte_array_operator_index_const = packed_byte_array_operator_index_const
+        self.packed_color_array_operator_index = packed_color_array_operator_index
+        self.packed_color_array_operator_index_const = packed_color_array_operator_index_const
+        self.packed_float32_array_operator_index = packed_float32_array_operator_index
+        self.packed_float32_array_operator_index_const = packed_float32_array_operator_index_const
+        self.packed_float64_array_operator_index = packed_float64_array_operator_index
+        self.packed_float64_array_operator_index_const = packed_float64_array_operator_index_const
+        self.packed_int32_array_operator_index = packed_int32_array_operator_index
+        self.packed_int32_array_operator_index_const = packed_int32_array_operator_index_const
+        self.packed_int64_array_operator_index = packed_int64_array_operator_index
+        self.packed_int64_array_operator_index_const = packed_int64_array_operator_index_const
+        self.packed_vector2_array_operator_index = packed_vector2_array_operator_index
+        self.packed_vector2_array_operator_index_const = packed_vector2_array_operator_index_const
+        self.packed_vector3_array_operator_index = packed_vector3_array_operator_index
+        self.packed_vector3_array_operator_index_const = packed_vector3_array_operator_index_const
+        self.packed_vector4_array_operator_index = packed_vector4_array_operator_index
+        self.packed_vector4_array_operator_index_const = packed_vector4_array_operator_index_const
+        self.callable_custom_create2 = callable_custom_create2
+        self.editor_add_plugin = editor_add_plugin
+        self.editor_remove_plugin = editor_remove_plugin
+        self.get_library_path = get_library_path
+        self.editor_help_load_xml_from_utf8_chars = editor_help_load_xml_from_utf8_chars
+        self.editor_help_load_xml_from_utf8_chars_and_len = editor_help_load_xml_from_utf8_chars_and_len
+        self.register_main_loop_callbacks = register_main_loop_callbacks
+    }
 }
 
+/// Set once by `loadGodotInterface` before any engine call. After that it's only ever read so reads skip the
+/// dynamic exclusivity check.
+@exclusivity(unchecked)
 @_spi(SwiftGodotRuntimePrivate) public var gi: GodotInterface!
 
 @_spi(SwiftGodotRuntimePrivate)
