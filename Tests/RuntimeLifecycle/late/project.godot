@@ -1,0 +1,9 @@
+config_version=5
+
+[application]
+config/name="Lifecycle late release"
+run/main_scene="res://main.tscn"
+run/flush_stdout_on_print=true
+
+[rendering]
+renderer/rendering_method="gl_compatibility"

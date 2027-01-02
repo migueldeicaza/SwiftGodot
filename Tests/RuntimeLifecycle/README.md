@@ -2,7 +2,7 @@
 
 Use Godot 4.7 or later.
 
-Build the five dynamic products from this fixture package. Use a separate
+Build the six dynamic products from this fixture package. Use a separate
 scratch directory. Each fixture uses the root package's dynamic SwiftGodot
 product. Thus A and B use the same runtime instance.
 
@@ -32,8 +32,8 @@ project. It deletes each temporary project after the check. It saves process
 output in a log file for each scenario, such as `defaults.log`. It saves exit codes
 and check results in `results.json`. The default timeout is 90 seconds per process.
 
-Use `--scenario` with `defaults`, `unload`, `modules`, `shutdown` or `kept` to run
-one check. The default, `--scenario all`, runs all five checks.
+Use `--scenario` with `defaults`, `unload`, `modules`, `shutdown`, `kept` or
+`late` to run one check. The default, `--scenario all`, runs all six checks.
 `--scenario both` is an alias of `all`.
 Use `--timeout SECONDS` to change the timeout.
 
@@ -162,3 +162,30 @@ This mode requires a process crash with `releasePendingObjects` in the crash
 backtrace. The runner reads Godot's backtrace and, on macOS, the crash report.
 The crash report has symbols when Godot prints none.
 The `module_release_evidence` key in `results.json` records this evidence.
+
+The late check runs the game for five frames, with `--verbose`. Its main scene
+contains a `LifecycleLateHolder`. The holder gives objects to Godot singletons
+that Godot deletes after the servers deinitialization level. Their wrappers
+deinitialize after deferred releases stop.
+
+The runtime must release these objects at the core deinitialization level:
+
+- An `InputEventKey` that `InputMap` holds.
+- An `InputEventShortcut` that `InputMap` holds. It holds a `Shortcut`, which
+  holds a second `InputEventKey`, also in its metadata. When the runtime
+  destroys the event, Godot drops the `Shortcut` and then the key. The runtime
+  must release them too.
+- A `Translation` that `TranslationServer` holds.
+
+The runtime must not destroy a `LifecycleLateTranslation`, a Swift subclass of
+`Translation`. Its class stays registered, and Godot 4.8 prints a warning about it.
+
+`InputMap` also holds an `InputEventShortcut` whose key has a GDScript. Godot 4.8
+removes the script from the key before it deletes the script language, so the
+runtime must release these objects too. Godot 4.7 doesn't, and the destructor of
+the key's script instance then uses the deleted language. There the runtime must
+not destroy them, and the script also keeps a `GDScriptNativeClass`.
+
+The process must exit with status zero and print `LIFECYCLE_LATE_READY`. The
+fixture prints the ID of each object that must stay after `LIFECYCLE_LATE_KEPT:`,
+and the IDs of the scripted ones after `LIFECYCLE_LATE_SCRIPTED:`. Godot must report exactly those instances as leaked.

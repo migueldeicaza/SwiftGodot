@@ -406,6 +406,7 @@ open class Wrapped: Equatable, Identifiable, Hashable {
                     return
                 }
                 var queued = false
+                var late = false
                 #if SWIFTGODOT_WITH_MULTI_PROCESS
                 let id = extensionInterface.getCurrenDomain()
                 #endif
@@ -414,8 +415,11 @@ open class Wrapped: Equatable, Identifiable, Hashable {
                 freeLock.withLockVoid {
                     // Late in shutdown Godot deletes its MessageQueue. `callDeferred` after that point
                     // crashes. Releasing it right here also isn't safe because this deinit can run inside
-                    // Godot's `unreference`. We have to leave the reference to Godot's exit-time cleanup.
-                    guard canDeferReleaseLocked() else { return }
+                    // Godot's `unreference`.
+                    guard canDeferReleaseLocked() else {
+                        late = true
+                        return
+                    }
                     queued = true
                     #if SWIFTGODOT_WITH_MULTI_PROCESS
                     if pendingReleaseCallables[id] == nil {
@@ -442,6 +446,13 @@ open class Wrapped: Equatable, Identifiable, Hashable {
                     #endif
                 }
                 guard queued else {
+                    // The core deinitialization level releases the reference if that's safe, or leaves it to Godot's
+                    // exit-time cleanup.
+                    if late, isFrameworkWrapper(type(of: self)) {
+                        freeLock.withLockVoid {
+                            lateReleases.append(LateRelease(handle: handle, instanceId: instanceId, domainId: domainId))
+                        }
+                    }
                     extensionInterface.objectDeinited(object: self)
                     return
                 }
@@ -1430,6 +1441,103 @@ func setCanDeferRelease(_ value: Bool) {
     }
 }
 
+/// A reference that a wrapper couldn't release when it deinitialized, after deferred calls stopped.
+struct LateRelease {
+    let handle: GodotNativeObjectPointer
+    /// Tells whether `handle` still names the same object.
+    let instanceId: GDObjectInstanceID
+    let domainId: UInt8
+}
+
+/// The references that `releaseLateReferences` releases at the core deinitialization level. Use only under `freeLock`.
+var lateReleases: [LateRelease] = []
+
+/// The classes whose objects Godot can destroy at the core deinitialization level (see `canDestroyLate`).
+///
+/// Godot singletons that it deletes after the servers deinitialization level hold these: `InputMap` holds input events
+/// (and through `InputEventShortcut`, shortcuts), and `TranslationServer` holds translations.
+private let lateReleasableClasses = ["InputEvent", "Shortcut", "Translation"]
+
+/// Determines whether Godot can destroy an object at the core deinitialization level.
+///
+/// At that level Godot has deleted its servers (`RenderingServer`, `TextServerManager`) and its script languages. 
+/// Destructors that use them crash therefore crash. Thus the object must be of a class in `lateReleasableClasses`, not of an extension
+/// class, and have no script. Godot 4.8 removes GDScripts from all objects before that, but earlier versions don't.
+/// The same applies to all objects it holds, because Godot can destroy them with it.
+///
+/// This doesn't make Swift wrappers for the objects it looks at, because each wrapper would add a reference.
+///
+/// - Parameters:
+///   - handle: The object to examine.
+///   - visited: The objects examined before this one. A shortcut can hold itself through its events.
+/// - Returns: True if the object and all objects it holds can be destroyed.
+private func canDestroyLate(_ handle: GodotNativeObjectPointer, visited: inout Set<GodotNativeObjectPointer>) -> Bool {
+    guard visited.insert(handle).inserted else { return true }
+    guard lateReleasableClasses.contains(where: { objectIsClass(handle, StringName($0)) }) else { return false }
+
+    let className = StringName()
+    guard gi.object_get_class_name(handle, extensionInterface.getLibrary(), &className.content) != 0,
+          ClassDB.classGetApiType(class: className) == .core else { return false }
+
+    var script = Variant.zero
+    gi.object_method_bind_ptrcall(Object.method_get_script, handle, nil, &script)
+    guard Variant(takingOver: script) == nil else { return false }
+
+    // `Variant.getNamed` reads the properties below. Without a script or an extension class, it runs no user code.
+    var content = Variant.zero
+    var payload: GodotNativeObjectPointer? = handle
+    Object.variantFromSelf(&content, &payload)
+    guard let object = Variant(takingOver: content) else { return false }
+
+    var properties: [StringName] = []
+    if objectIsClass(handle, "InputEventShortcut") {
+        properties.append("shortcut")
+    } else if objectIsClass(handle, "Shortcut") {
+        properties.append("events")
+    }
+    // The editor keeps the original events of a shortcut in its metadata.
+    var metaList: Int64 = 0
+    gi.object_method_bind_ptrcall(Object.method_get_meta_list, handle, nil, &metaList)
+    for name in TypedArray<StringName>(takingOver: metaList) {
+        properties.append(StringName("metadata/\(name)"))
+    }
+    for property in properties {
+        guard case .success(let value) = object.getNamed(key: property),
+              canDestroyLate(value, visited: &visited) else { return false }
+    }
+    return true
+}
+
+/// Determines whether Godot can destroy the objects in a value at the core deinitialization level.
+///
+/// - Parameters:
+///   - value: The value to examine.
+///   - visited: The objects examined before.
+/// - Returns: True if the value holds no objects, or only ones that can be destroyed.
+private func canDestroyLate(_ value: Variant?, visited: inout Set<GodotNativeObjectPointer>) -> Bool {
+    guard let value else { return true }
+    switch value.gtype {
+    case .object:
+        var handle: GodotNativeObjectPointer? = nil
+        value.constructType(into: &handle, constructor: Object.selfFromVariant)
+        guard let handle else { return true }
+        return canDestroyLate(handle, visited: &visited)
+    case .array:
+        // An array typed with a script class holds the script, which doesn't qualify.
+        guard let array = VariantArray(value),
+              canDestroyLate(array.getTypedScript(), visited: &visited) else { return false }
+        for element in array {
+            guard canDestroyLate(element, visited: &visited) else { return false }
+        }
+        return true
+    case .dictionary, .callable:
+        // These can hold scripts in ways that this doesn't examine, such as a lambda's.
+        return false
+    default:
+        return true
+    }
+}
+
 #if SWIFTGODOT_WITH_MULTI_PROCESS
 var pendingReleaseHandles: [UInt8: [GodotNativeObjectPointer]] = [:]
 var pendingReleaseCallables: [UInt8: Callable] = [:]
@@ -1551,9 +1659,37 @@ func releasePendingObjectsUntilEmpty() {
     }
 }
 
+/// Releases the references in `lateReleases` that belong to the current domain, if Godot can destroy their objects now.
+///
+/// A release can make Godot drop its last reference to another object whose wrapper then adds its own reference to
+/// the list. Thus this releases until no references are left.
+func releaseLateReferences() {
+    let domain = extensionInterface.getCurrenDomain()
+    while true {
+        let batch: [LateRelease] = freeLock.withLock {
+            let batch = lateReleases.filter { $0.domainId == domain }
+            lateReleases.removeAll { $0.domainId == domain }
+            return batch
+        }
+        if batch.isEmpty { return }
+        // An earlier release may have freed an object, and another may since have taken its address.
+        for entry in batch where extensionInterface.objectIsValid(handle: entry.handle, instanceId: entry.instanceId,
+                                                                    domainId: entry.domainId) {
+            var visited: Set<GodotNativeObjectPointer> = []
+            guard canDestroyLate(entry.handle, visited: &visited) else { continue }
+            var result: Bool = false
+            gi.object_method_bind_ptrcall(RefCounted.method_unreference, entry.handle, nil, &result)
+            if result {
+                gi.object_destroy(entry.handle)
+            }
+        }
+    }
+}
+
 /// Clears deferred releases that belong to `id` during extension shutdown.
 public func clearPendingReleaseState(forDomain id: UInt8) {
     freeLock.withLockVoid {
+        lateReleases.removeAll { $0.domainId == id }
         #if SWIFTGODOT_WITH_MULTI_PROCESS
         pendingReleaseHandles.removeValue(forKey: id)
         pendingReleaseCallables.removeValue(forKey: id)
