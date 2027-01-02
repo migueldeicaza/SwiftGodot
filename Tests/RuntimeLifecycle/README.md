@@ -87,6 +87,13 @@ Before A is unloaded the first time, both extensions wrap one Resource that the
 script holds. In multi-process mode, the Resource then has a binding for each
 extension, and Godot must be able to free both with the Resource.
 
+Extension B calls Swift's `free()` on a plain `LifecycleFreedObject`. The
+instance ID must become invalid and the class must disappear from ClassDB
+when B unloads. At shutdown the runner checks Godot's
+verbose log for an orphaned `LifecycleFreedObject` class name. This catches
+an extra native name reference even when the object itself was destroyed.
+The name is unique to this probe so unrelated engine names cannot fail it.
+
 In the kept check, Godot releases its cached default after it deletes
 MessageQueue. The shutdown
 guard skips the wrapper's late native release so it cannot queue work on the

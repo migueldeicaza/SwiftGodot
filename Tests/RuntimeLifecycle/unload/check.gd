@@ -60,6 +60,8 @@ func run() -> void:
     if not check(probe != null, "create B probe"):
         quit(1)
         return
+    var freed_id: int = probe.call("freeObject")
+    check(freed_id != 0 and not is_instance_id_valid(freed_id), "Swift free() did not destroy the object")
     await check_resource(probe, "before_unload")
     check(probe.call("wrapResource", shared), "wrap in B")
     for frame in range(8):
@@ -81,6 +83,7 @@ func run() -> void:
     check(GDExtensionManager.load_extension(A) == GDExtensionManager.LOAD_STATUS_OK, "load A again")
     check(ClassDB.class_exists("LifecycleShared"), "shared class is absent")
     check(GDExtensionManager.unload_extension(B) == GDExtensionManager.LOAD_STATUS_OK, "unload B")
+    check(not ClassDB.class_exists("LifecycleFreedObject"), "freed object class remains after unloading B")
     check(ClassDB.class_exists("LifecycleShared"), "unloading B removed A's shared class")
     check(GDExtensionManager.unload_extension(A) == GDExtensionManager.LOAD_STATUS_OK, "unload A last")
     check(not ClassDB.class_exists("LifecycleShared"), "shared class remains")

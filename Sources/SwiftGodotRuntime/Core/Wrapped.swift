@@ -1440,7 +1440,7 @@ var pendingReleaseHandles: [GodotNativeObjectPointer] = []
 private func objectClassName(_ handle: GodotNativeObjectPointer) -> String {
     var sc: StringName.ContentType = StringName.zero
     if gi.object_get_class_name(handle, extensionInterface.getLibrary(), &sc) != 0 {
-        return String(StringName(content: sc))
+        return String(StringName(takingOver: sc))
     }
     var result = GString()
     gi.object_method_bind_ptrcall(Object.method_get_class, handle, nil, &result.content)
@@ -1896,7 +1896,7 @@ func createSwiftObject<T: Object>(nativeHandle: GodotNativeObjectPointer) -> T? 
     var className: String = ""
     var sc: StringName.ContentType = StringName.zero
     if gi.object_get_class_name(nativeHandle, extensionInterface.getLibrary(), &sc) != 0 {
-        let sn = StringName(content: sc)
+        let sn = StringName(takingOver: sc)
         className = String(sn)
     } else {
         var result = GString()
@@ -1944,7 +1944,7 @@ private func wrapReturnedObject<T: Object>(nativeHandle: GodotNativeObjectPointe
     var className: String = ""
     var sc: StringName.ContentType = StringName.zero
     if gi.object_get_class_name (nativeHandle, extensionInterface.getLibrary(), &sc) != 0 {
-        let sn = StringName(content: sc)
+        let sn = StringName(takingOver: sc)
         className = String(sn)
     } else {        
         let _result: GString = GString ()

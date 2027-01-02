@@ -147,7 +147,7 @@ def run_scenario(args, scenario, binaries):
         elif scenario in ("modules", "shutdown"):
             command += ["--quit-after", "5"]
         else:
-            command += ["--script", "res://check.gd"]
+            command += ["--verbose", "--script", "res://check.gd"]
         environment = os.environ.copy()
         environment.pop("LIFECYCLE_KEEP_CLASSES", None)
         if scenario == "kept":
@@ -183,6 +183,9 @@ def run_scenario(args, scenario, binaries):
                                         "resources still in use at exit" in line.lower()))
                 if not expected_leak_error:
                     unrelated_failure = True
+        if (scenario == "unload" and not args.expect_unload_leak and
+                "Orphan StringName: LifecycleFreedObject " in output):
+            unrelated_failure = True
         exit_instance_leaks = sum(int(count) for count in re.findall(
             r"(\d+) ObjectDB instances? (?:was|were) leaked at exit", output))
         expects_failure = ((scenario == "defaults" and args.expect_shutdown_crash) or
