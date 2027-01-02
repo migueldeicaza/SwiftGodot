@@ -460,8 +460,9 @@ func generateMethod(_ p: Printer, method: MethodDefinition, className: String, c
     let staticAttribute = method.isStatic || asSingleton ? "static" : nil
     let documentationVisibilityAttribute: String?
     if let methodHash = method.optionalHash {
-        // get_class and unreference are also called by Wrapped
-        let staticVarVisibility = if bindName != "method_get_class" && bindName != "method_unreference" { "fileprivate" } else { "" }
+        // Wrapped also calls these
+        let usedByWrapped = ["method_get_class", "method_unreference", "method_get_script", "method_get_meta_list"]
+        let staticVarVisibility = usedByWrapped.contains(bindName) ? "" : "fileprivate"
         switch generatedMethodKind {
         case .classMethod:
             p.staticProperty(visibility: staticVarVisibility, isStored: true, name: bindName, type: "GDExtensionMethodBindPtr",

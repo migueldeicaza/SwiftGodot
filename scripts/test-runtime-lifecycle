@@ -34,6 +34,8 @@ EXTENSIONS = {"defaults": ["LifecycleDefaultExtension"],
 # The kept scenario runs the defaults project with an instance that is never freed.
 PROJECTS = {"kept": "defaults"}
 LATE_READY = "LIFECYCLE_LATE_READY"
+# TranslationServer holds an instance of this class until after the servers level, so the class must stay registered.
+LATE_STILL_REGISTERED = ["LifecycleLateTranslation"]
 SHUTDOWN_READY = "LIFECYCLE_SHUTDOWN_READY"
 # The state of each class that the shutdown fixture must report, by initialization level.
 SHUTDOWN_CLASSES = ("LifecycleHookHeld scene REGISTERED", "LifecycleLateObject scene REGISTERED",
@@ -195,7 +197,7 @@ def run_scenario(args, scenario, binaries):
                            (scenario == "unload" and args.expect_unload_leak) or
                            (scenario == "modules" and args.expect_module_crash))
         # The kept scenario leaks its node on purpose, and with it the cached default and the node's own value.
-        leaks_expected = scenario in ("kept", "shutdown")
+        leaks_expected = scenario in ("kept", "shutdown", "late")
         if not leaks_expected and not expects_failure and exit_instance_leaks:
             unrelated_failure = True
         still_registered = sorted(set(STILL_REGISTERED.findall(output)))
@@ -227,13 +229,20 @@ def run_scenario(args, scenario, binaries):
                     log.write("\nCrash report: " + report_path + "\nTriggered thread:\n" +
                               faulting_stack + "\n")
         # Godot prints the ID of each leaked instance in verbose mode.
-        leaked_ids = re.findall(r"^Leaked instance: \w*:(\d+)", output, re.MULTILINE)
+        leaked = re.findall(r"^Leaked instance: (\w*):(\d+)", output, re.MULTILINE)
+        leaked_ids = [instance_id for _, instance_id in leaked]
         if scenario == "late":
-            # The late check expects only the instance of its Swift class to leak.
+            # Only the objects that the fixture names may leak: the runtime can't destroy them safely.
             kept_ids = re.findall(r"LIFECYCLE_LATE_KEPT: (\d+)", output)
+            # Godot 4.8 removes the scripts from all objects before it deletes the script language.
+            if "Godot Engine v4.7." in output:
+                kept_ids += re.findall(r"LIFECYCLE_LATE_SCRIPTED: (\d+)", output)
+                # The script that stays holds this object of Godot's.
+                kept_ids += [instance_id for name, instance_id in leaked if name == "GDScriptNativeClass"]
             expected = False
             passed = (not timed_out and not unrelated_failure and LATE_READY in output and returncode == 0 and
-                      bool(kept_ids) and leaked_ids == kept_ids)
+                      bool(kept_ids) and sorted(leaked_ids) == sorted(kept_ids) and
+                      set(still_registered) <= set(LATE_STILL_REGISTERED))
         elif scenario == "modules":
             expected = args.expect_module_crash
             passed = (not timed_out and not unrelated_failure and MODULES_READY in output and
