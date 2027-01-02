@@ -40,6 +40,14 @@ jobs:
         with:
           xcode-version: "26.6"
 
+      - name: Ensure visionOS SDK is installed
+        run: |
+          if ! xcrun --sdk xros --show-sdk-path >/dev/null 2>&1 || ! xcrun --sdk xrsimulator --show-sdk-path >/dev/null 2>&1; then
+            xcodebuild -downloadPlatform visionOS
+          fi
+          xcrun --sdk xros --show-sdk-path
+          xcrun --sdk xrsimulator --show-sdk-path
+
       - name: Build XCFrameworks
         env:
           ARTIFACT_DIRECTORY: ${{ runner.temp }}/swiftgodot-binaries

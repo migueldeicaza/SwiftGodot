@@ -8,7 +8,11 @@ let fixtureNames = [
     "LifecycleExtensionB",
     "LifecycleModuleExtension",
     "LifecycleLateExtension",
+    "LifecycleShutdownExtension",
 ]
+
+// Set this variable to build the fixtures with the runtime's multi-process mode.
+let multiProcess = Context.environment["LIFECYCLE_MULTI_PROCESS"] != nil
 
 let package = Package(
     name: "RuntimeLifecycle",
@@ -16,7 +20,7 @@ let package = Package(
     products: fixtureNames.map {
         .library(name: $0, type: .dynamic, targets: [$0])
     },
-    dependencies: [.package(path: "../..")],
+    dependencies: [.package(name: "SwiftGodot", path: "../..", traits: multiProcess ? ["with_multi_process"] : [.defaults])],
     targets: fixtureNames.map {
         .target(
             name: $0,

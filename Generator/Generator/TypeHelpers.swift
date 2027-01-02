@@ -338,9 +338,7 @@ func getGodotType (_ t: TypeWithMeta?, kind: ArgumentKind = .classes) -> String 
         return "OpaquePointer?"
     case "Type":
         return "GType"
-    case "const void*":
-        return "OpaquePointer?"
-    case "AudioFrame*":
+    case "const void*", "AudioFrame*", "const AudioFrame*", "const int32_t*":
         return "OpaquePointer?"
     default:
         if t.type == "Error" {

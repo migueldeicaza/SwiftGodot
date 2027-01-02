@@ -98,10 +98,12 @@ struct ConvertedDocComment {
 /// documentation BBCode.
 ///
 /// Godot separates paragraphs with a single newline and writes lists as
-/// `- ` lines, so blocks are joined with newlines. Callouts such as
-/// `- Note:` become `[b]Note:[/b]`, matching Godot's own class reference, and
-/// `- Parameter`, `- Returns:` and `- Throws:` are gathered into sections at
-/// the end. Double-backtick symbol references are passed to `resolveSymbol`.
+/// `- ` lines, so blocks are joined with newlines. The callouts Godot has
+/// admonition tags for (`- Note:`, `- Warning:`, `- Important:`, `- Tip:`)
+/// become `[note]…[/note]` and the like, matching Godot's own class reference;
+/// other callouts become `[b]Keyword:[/b] …`. `- Parameter`, `- Returns:` and
+/// `- Throws:` are gathered into sections at the end. Double-backtick symbol
+/// references are passed to `resolveSymbol`.
 struct DocCommentBBCodeConverter {
     let resolveSymbol: (String) -> String
 
@@ -112,6 +114,9 @@ struct DocCommentBBCodeConverter {
         "note", "postcondition", "precondition", "remark", "remarks", "requires",
         "seealso", "since", "tip", "todo", "version", "warning",
     ]
+
+    /// Callout keywords Godot's documentation has admonition tags for. The tag is the keyword.
+    private static let admonitionKeywords: Set<String> = ["important", "note", "tip", "warning"]
 
     func convert(_ lines: [String]) -> ConvertedDocComment {
         var blocks: [(text: String, isParagraph: Bool)] = []
@@ -192,7 +197,7 @@ struct DocCommentBBCodeConverter {
                 }
                 let text = quoted.joined(separator: " ")
                 if let (keyword, rest) = callout(text) {
-                    blocks.append(("[b]\(keyword):[/b] \(inline(rest))", false))
+                    blocks.append((calloutBlock(keyword, rest), false))
                 } else {
                     blocks.append((inline(text), false))
                 }
@@ -251,7 +256,7 @@ struct DocCommentBBCodeConverter {
                     case .throws(let description):
                         throwsText.append(inline(description))
                     case .callout(let keyword, let description):
-                        blocks.append(("[b]\(keyword):[/b] \(inline(description))", false))
+                        blocks.append((calloutBlock(keyword, description), false))
                     }
                     continue
                 }
@@ -290,6 +295,16 @@ struct DocCommentBBCodeConverter {
     }
 
     // MARK: Blocks
+
+    /// Returns a callout as an admonition block when Godot has one for its keyword. This adds
+    /// the icon and the translated label itself, or else as the keyword in bold.
+    private func calloutBlock(_ keyword: String, _ text: String) -> String {
+        let normalized = keyword.lowercased()
+        if Self.admonitionKeywords.contains(normalized) {
+            return "[\(normalized)]\(inline(text))[/\(normalized)]"
+        }
+        return "[b]\(keyword):[/b] \(inline(text))"
+    }
 
     private func codeBlock(_ lines: [String]) -> String {
         "[codeblock]\n" + lines.joined(separator: "\n") + "\n[/codeblock]"

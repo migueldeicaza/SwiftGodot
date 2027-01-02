@@ -198,41 +198,34 @@ struct MethodArgument {
     }
 }
 
+/// Returns the expression whose storage Godot reads for `argument`. Prints the statement that converts it, if one is necessary.
+func marshalingAccessor(_ p: Printer, _ argument: MethodArgument) -> String {
+    switch argument.translation {
+    case .variant, .contentRef:
+        return "\(argument.name).content"
+    case .string:
+        p("let \(argument.name) = GString(\(argument.name))")
+        return "\(argument.name).content"
+    case .direct, .cPointer:
+        return argument.name
+    case .objectRef(let isOptional):
+        return isOptional ? "\(argument.name)?.handle" : "\(argument.name).handle"
+    case .rawValue:
+        return "\(argument.name).rawValue"
+    case .typedArray:
+        return "\(argument.name).array.content"
+    case .directPromoted(let promotedType):
+        p("let \(argument.name) = \(promotedType)(\(argument.name))")
+        return argument.name
+    }
+}
+
 func preparingArguments(_ p: Printer, arguments: [MethodArgument], body: () -> Void) {
     func withNestedUnsafe(index: Int) {
         if index >= arguments.count {
             body()
         } else {
-            let argument = arguments[index]
-            let accessor: String
-            
-            switch argument.translation {
-            case .variant:
-                accessor = "\(argument.name).content"
-            case .contentRef:
-                accessor = "\(argument.name).content"
-            case .string:
-                p("let \(argument.name) = GString(\(argument.name))")
-                accessor = "\(argument.name).content"
-            case .direct:
-                accessor = argument.name
-            case .objectRef(let isOptional):
-                if isOptional {
-                    accessor = "\(argument.name)?.handle"
-                } else {
-                    accessor = "\(argument.name).handle"
-                }
-            case .rawValue:
-                accessor = "\(argument.name).rawValue"
-            case .typedArray:
-                accessor = "\(argument.name).array.content"
-            case .cPointer:
-                accessor = "\(argument.name)"
-            case .directPromoted(let promotedType):
-                p("let \(argument.name) = \(promotedType)(\(argument.name))")
-                accessor = argument.name
-            }
-            
+            let accessor = marshalingAccessor(p, arguments[index])
             p("withUnsafePointer(to: \(accessor))", arg: " pArg\(index) in") {
                 withNestedUnsafe(index: index + 1)
             }
@@ -240,6 +233,18 @@ func preparingArguments(_ p: Printer, arguments: [MethodArgument], body: () -> V
     }
     
     withNestedUnsafe(index: 0)
+}
+
+/// Prints one `withUnsafeArguments` call, which is much smaller than the nested closures of `preparingArguments`.
+func callingWithArguments(_ p: Printer, arguments: [MethodArgument], call: (CallArgsRef) -> String) {
+    let accessors = arguments.map { marshalingAccessor(p, $0) }
+    let helper = "withUnsafeArguments(\(accessors.joined(separator: ", ")))"
+    let body = call("pArgs")
+    if body.contains("\n") {
+        p(helper, arg: " pArgs in") { p(body) }
+    } else {
+        p("\(helper) { pArgs in \(body) }")
+    }
 }
 
 func preparingMandatoryVariadicArguments(_ p: Printer, arguments: [JGodotArgument], body: () -> Void) {
@@ -285,11 +290,7 @@ func generateMethodCall(_ p: Printer, isVariadic: Bool, arguments: [JGodotArgume
         if methodArguments.isEmpty {
             p(call("nil", .literal(0)))
         } else {
-            preparingArguments(p, arguments: methodArguments) {
-                aggregatingPreparedArguments(p, argumentsCount: methodArguments.count) {
-                    p(call("pArgs", .literal(methodArguments.count)))
-                }
-            }
+            callingWithArguments(p, arguments: methodArguments) { call($0, .literal(methodArguments.count)) }
         }
     } else {
         if methodArguments.isEmpty {
@@ -436,7 +437,7 @@ func generateMethod(_ p: Printer, method: MethodDefinition, className: String, c
         .filter { arg in arg.type.contains("*") }
         .contains { arg in
             switch arg.type {
-            case "const void*", "AudioFrame*":
+            case "const void*", "AudioFrame*", "const AudioFrame*", "const int32_t*":
                 // supported
                 return false
             default:
@@ -457,25 +458,14 @@ func generateMethod(_ p: Printer, method: MethodDefinition, className: String, c
     // Default method name
     var swiftMethodName: String = godotMethodToSwift (method.name)
     let staticAttribute = method.isStatic || asSingleton ? "static" : nil
-    let inlineAttribute: String?
     let documentationVisibilityAttribute: String?
     if let methodHash = method.optionalHash {
         // get_class and unreference are also called by Wrapped
         let staticVarVisibility = if bindName != "method_get_class" && bindName != "method_unreference" { "fileprivate" } else { "" }
         switch generatedMethodKind {
         case .classMethod:
-            p.staticProperty(visibility: staticVarVisibility, isStored: true, name: bindName, type: "GDExtensionMethodBindPtr") {
-                p ("var methodName = FastStringName(\"\(method.name)\")")
-            
-                p ("return withUnsafePointer(to: &\(className).godotClassName.content)", arg: " classPtr in") {
-                    p ("withUnsafePointer(to: &methodName.content)", arg: " mnamePtr in") {
-                        p ("guard let bind = gi.classdb_get_method_bind(classPtr, mnamePtr, \(methodHash)) else", arg: "") {
-                            p ("fatalError(\"SwiftGodot: \(className).\(method.name) is not available in the running Godot (these bindings were generated for Godot \(apiVersionString))\")")
-                        }
-                        p ("return bind")
-                    }
-                }
-            }
+            p.staticProperty(visibility: staticVarVisibility, isStored: true, name: bindName, type: "GDExtensionMethodBindPtr",
+                             expression: "swiftGodotMethodBind(\(className).godotClassName, \"\(method.name)\", \(methodHash))")
         case .utilityFunction:
             p.staticProperty(visibility: staticVarVisibility, isStored: true, name: bindName, type: "GDExtensionPtrUtilityFunction") {
                 p ("var methodName = FastStringName(\"\(method.name)\")")
@@ -490,16 +480,20 @@ func generateMethod(_ p: Printer, method: MethodDefinition, className: String, c
     }
 
     if !method.isVirtual {
-        // If this is an internal, and being reference by a property, hide it
         if usedMethods.contains (method.name) {
-            inlineAttribute = "@inline(__always)"
-            // Try to hide as much as possible, but we know that Godot child nodes will want to use these
-            // (DirectionalLight3D and Light3D) rely on this.
-            visibilityAttribute = method.name == "get_param" || method.name == "set_param" ? nil : "fileprivate"
+            // A property uses this method, so hide it. Clients inline the property and call this method,
+            // which makes it the only symbol that the library exports for the getter or the setter.
+            //
+            // Subclasses can also use the accessor of a parent class: the properties of `DirectionalLight3D`
+            // call `_Light3D_get_param`. This works only if both classes are in the same module, because
+            // `@usableFromInline` is internal. When the API is split into modules, keep such classes together
+            // (`Light3D` and its subclasses are all in the `threeD` list of CodeGeneratorPlugin), or make the
+            // accessor `public`. SPI is not sufficient: a public property that is emitted into the client
+            // cannot call an SPI method.
+            visibilityAttribute = "@usableFromInline"
             omitAllArgumentLabels = true
-            swiftMethodName = method.name
+            swiftMethodName = propertyAccessorName(className: className, methodName: method.name)
         } else {
-            inlineAttribute = nil
             visibilityAttribute = "public"
             omitAllArgumentLabels = false
         }
@@ -511,7 +505,6 @@ func generateMethod(_ p: Printer, method: MethodDefinition, className: String, c
         
         documentationVisibilityAttribute = nil
     } else {
-        inlineAttribute = nil
         // virtual overwrittable method
         finalAttribute = nil
         documentationVisibilityAttribute = "@_documentation(visibility: public)"
@@ -751,9 +744,6 @@ func generateMethod(_ p: Printer, method: MethodDefinition, className: String, c
         signatureArgs.append("_ arguments: Variant?...")
     }
     
-    if let inlineAttribute {
-        p(inlineAttribute)
-    }
     // Sadly, the parameters have no useful documentation
     doc(p, cdef, method.description)
     // Generate the method entry point
@@ -898,4 +888,10 @@ func generateMethod(_ p: Printer, method: MethodDefinition, className: String, c
         }
     }
     return registerVirtualMethodName
+}
+
+/// The name of the hidden method behind a generated property. Clients inline the property and
+/// call this method, so it is not `fileprivate`; the class name prevents clashes in subclasses.
+func propertyAccessorName(className: String, methodName: String) -> String {
+    "_\(className)_\(methodName)"
 }

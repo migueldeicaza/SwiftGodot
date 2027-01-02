@@ -5,9 +5,9 @@ name: Swift
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "4.8" ]
   pull_request:
-    branches: [ "main" ]
+    branches: [ "main", "4.8" ]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -36,6 +36,25 @@ jobs:
     - name: Build
       run: swift build --build-tests --quiet
 
+    - name: Restore the symbol counts of main
+      id: symbol-counts
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/public-symbols.json
+        key: public-symbols-${{ runner.os }}-${{ github.sha }}
+        restore-keys: public-symbols-${{ runner.os }}-
+
+    # A Windows DLL can export at most 65,535 symbols, so keep the count visible.
+    - name: Report public symbols
+      run: python3 scripts/report-public-symbols.py --baseline "${{ runner.temp }}/public-symbols.json" --json "${{ runner.temp }}/public-symbols.json"
+
+    - name: Save the symbol counts of main
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.symbol-counts.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ runner.temp }}/public-symbols.json
+        key: public-symbols-${{ runner.os }}-${{ github.sha }}
+
     - name: Run Swift tests (Swift Testing)
       run: swift test --skip-build --no-parallel --disable-xctest
 
@@ -62,7 +81,7 @@ jobs:
       - name: Install Godot
         shell: pwsh
         run: |
-          $url = "https://github.com/godotengine/godot/releases/download/4.7-stable/Godot_v4.7-stable_win64.exe.zip"
+          $url = "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_win64.exe.zip"
           Invoke-WebRequest -Uri $url -OutFile godot.zip
           Expand-Archive godot.zip -DestinationPath godot
           # The zip ships the GUI editor plus a small console wrapper. The GUI build
@@ -80,6 +99,25 @@ jobs:
 
       - name: Build
         run: swift build --build-tests --quiet
+
+      - name: Restore the symbol counts of main
+        id: symbol-counts
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/public-symbols.json
+          key: public-symbols-${{ runner.os }}-${{ github.sha }}
+          restore-keys: public-symbols-${{ runner.os }}-
+
+      # A Windows DLL can export at most 65,535 symbols, so keep the count visible.
+      - name: Report public symbols
+        run: python scripts/report-public-symbols.py --baseline "${{ runner.temp }}/public-symbols.json" --json "${{ runner.temp }}/public-symbols.json"
+
+      - name: Save the symbol counts of main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.symbol-counts.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/public-symbols.json
+          key: public-symbols-${{ runner.os }}-${{ github.sha }}
 
       - name: Run Swift tests (Swift Testing)
         run: swift test --skip-build --no-parallel --disable-xctest
@@ -120,9 +158,9 @@ jobs:
       #   run: |
       #     apt-get update
       #     apt-get install -y wget unzip
-      #     wget https://github.com/godotengine/godot/releases/download/4.7-stable/Godot_v4.7-stable_linux.x86_64.zip
-      #     unzip Godot_v4.7-stable_linux.x86_64.zip
-      #     mv Godot_v4.7-stable_linux.x86_64 /usr/local/bin/godot
+      #     wget https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip
+      #     unzip Godot_v4.8-stable_linux.x86_64.zip
+      #     mv Godot_v4.8-stable_linux.x86_64 /usr/local/bin/godot
       #     chmod +x /usr/local/bin/godot
       #     godot --version
 

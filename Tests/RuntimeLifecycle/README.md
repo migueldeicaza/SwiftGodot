@@ -12,6 +12,9 @@ fixture_bin=$(swift build --package-path Tests/RuntimeLifecycle --scratch-path .
 scripts/test-runtime-lifecycle --bin-path "$fixture_bin" --godot /path/to/godot --output-dir /tmp/lifecycle-fixed
 ```
 
+Set `LIFECYCLE_MULTI_PROCESS=1` for both build commands to build the fixtures with
+the `with_multi_process` trait. Use a different scratch directory for that build.
+
 On macOS, check the link dependencies before the test:
 
 ```sh
@@ -26,12 +29,11 @@ for this check.
 
 The runner copies all shared libraries from `--bin-path` to each temporary
 project. It deletes each temporary project after the check. It saves process
-output in `defaults.log`, `unload.log`, `modules.log` and `late.log`. It saves exit codes
+output in a log file for each scenario, such as `defaults.log`. It saves exit codes
 and check results in `results.json`. The default timeout is 90 seconds per process.
 
-Use `--scenario defaults`, `--scenario unload`, `--scenario modules` or
-`--scenario late` to run one check. The default, `--scenario all`, runs all
-four checks.
+Use `--scenario` with `defaults`, `unload`, `modules`, `shutdown`, `kept` or
+`late` to run one check. The default, `--scenario all`, runs all six checks.
 `--scenario both` is an alias of `all`.
 Use `--timeout SECONDS` to change the timeout.
 
@@ -46,24 +48,47 @@ log must contain this native warning:
 Instantiated LifecycleDefaultResource used as default value for LifecycleDefaultNode's "data" property.
 ```
 
+Godot 4.8 can try to display this warning before it loads the warning icon.
+The runner accepts one nested `add_image` error immediately after this ClassDB
+warning. The log retains the complete diagnostic. Other errors fail the check.
+
 This fixture uses a manual entry point, as the ManualExtension sample does.
 It registers the Resource before the Node at the scene initialization stage.
-Its deinitialization hook leaves both classes registered. Thus Godot releases
-the cached Resource default during final ClassDB cleanup. The generated
-entry point would unregister the class at scene deinitialization and release
-the default too early to reproduce this crash.
+Its deinitialization hook leaves both classes registered, so SwiftGodot must
+unregister them at scene deinitialization. The removal of the Node class drops
+the cached Resource default. SwiftGodot must release that Resource before it
+unregisters the Resource class. The process must leak no ObjectDB instances, and
+no extension class can be registered at exit.
+
+The kept check runs the same project with `LIFECYCLE_KEEP_CLASSES` set. The
+fixture then creates a `LifecycleDefaultNode` and never frees it. SwiftGodot
+cannot unregister a class that has instances, so both classes stay registered.
+Thus Godot releases the cached Resource default during final ClassDB cleanup,
+after it deletes MessageQueue. This is the path of the original shutdown crash.
+With Godot 4.8, the log must name `LifecycleDefaultNode` as still registered at
+exit. That shows that the check reached this path. Godot 4.7 does not print that
+warning. This check permits ObjectDB leaks.
 
 The unload check loads extension A, then extension B. It creates and frees a
 node from A. Both nodes create 16 native Resources and return their instance
 IDs. Each local Swift reference is then released. After eight frames, all IDs
 must be invalid. The check repeats with B after A is unloaded and after A is
 loaded again.
-The check then unloads A and B. Both classes must be absent from ClassDB.
+Both extensions also have a class named `LifecycleShared`. Godot takes it from A,
+which loads first, and SwiftGodot skips the one from B. When B is unloaded before
+A, the class must remain until A is unloaded.
+Then A and B are unloaded. All their classes must be absent from ClassDB.
+At the end, the check loads `LifecycleDefaultExtension`, reads the cached Resource
+default of its Node class, and unloads it. SwiftGodot must release that Resource
+before it unregisters the Resource class, although the engine keeps running.
 The log must contain `LIFECYCLE_UNLOAD_OK`.
 The runner also rejects any native ObjectDB leak warning from this check.
+Before A is unloaded the first time, both extensions wrap one Resource that the
+script holds. In multi-process mode, the Resource then has a binding for each
+extension, and Godot must be able to free both with the Resource.
 
-The defaults check permits one cached default reference left at process exit.
-Godot releases its cached default after it deletes MessageQueue. The shutdown
+In the kept check, Godot releases its cached default after it deletes
+MessageQueue. The shutdown
 guard skips the wrapper's late native release so it cannot queue work on the
 deleted MessageQueue. The final native reference remains until process exit.
 
@@ -109,6 +134,23 @@ of `GDScriptLanguage`. Thus the runtime must release the queued objects while
 the modules of each level still exist. The process must exit with status zero,
 print `LIFECYCLE_MODULES_READY`, and leak no ObjectDB instances. The fixture
 project flushes stdout on each print, so a crash cannot discard the marker.
+
+The shutdown check also runs the game for five frames. Its extension uses the
+macro entry point and a hook. The hook prints `LIFECYCLE_CLASS` lines that show
+which classes are registered at the scene and servers deinitialization. The
+check covers these cases:
+
+- `LifecycleHookHeld` is in the macro's type list, and the hook drops its last
+  instance. The class must be registered until then.
+- `LifecycleLateObject` is registered while the game runs. It must also be
+  registered until the scene hook drops its last instance.
+- `LifecycleHookChild` is registered by the hook. Its parent is in the macro's
+  type list. Both must be unregistered.
+- `LifecycleBusEffect` has an instance on an AudioServer bus. Godot releases it
+  after the servers deinitialization, so the class must still be registered then.
+  The release is too late for SwiftGodot to finish. Thus the check permits two
+  leaked instances, the effect and its `AudioEffectInstance`, and permits this
+  class to be registered at exit.
 
 To check a version with the module shutdown crash, use:
 

@@ -16,12 +16,35 @@ FIXTURES = Path(__file__).resolve().parents[1] / "Tests" / "RuntimeLifecycle"
 LIBRARY_SUFFIXES = (".dylib", ".so", ".dll")
 DEFAULTS_WARNING = ('Instantiated LifecycleDefaultResource used as default value for '
                     'LifecycleDefaultNode\'s "data" property.')
+# Godot 4.8 can display this warning before the editor loads its warning icon.
+# Match only the nested error that follows this specific ClassDB warning.
+DEFAULTS_ICON_ERROR = re.compile(
+    r"WARNING: " + re.escape(DEFAULTS_WARNING) + r"\n"
+    r" +at: _class_get_cached_default_property_value \(core/object/class_db\.cpp:\d+\)\n"
+    r"While attempting to print an error, another error was printed:\n"
+    r'ERROR: Condition "p_image\.is_null\(\)" is true\.\n'
+    r" +at: add_image \(scene/gui/rich_text_label\.cpp:\d+\)")
 MODULES_READY = "LIFECYCLE_MODULES_READY"
 EXTENSIONS = {"defaults": ["LifecycleDefaultExtension"],
-              "unload": ["LifecycleExtensionA", "LifecycleExtensionB"],
+              "unload": ["LifecycleExtensionA", "LifecycleExtensionB", "LifecycleDefaultExtension"],
               "modules": ["LifecycleModuleExtension"],
+              "shutdown": ["LifecycleShutdownExtension"],
+              "kept": ["LifecycleDefaultExtension"],
               "late": ["LifecycleLateExtension"]}
+# The kept scenario runs the defaults project with an instance that is never freed.
+PROJECTS = {"kept": "defaults"}
 LATE_READY = "LIFECYCLE_LATE_READY"
+SHUTDOWN_READY = "LIFECYCLE_SHUTDOWN_READY"
+# The state of each class that the shutdown fixture must report, by initialization level.
+SHUTDOWN_CLASSES = ("LifecycleHookHeld scene REGISTERED", "LifecycleLateObject scene REGISTERED",
+                    "LifecycleHookHeld servers MISSING", "LifecycleLateObject servers MISSING",
+                    "LifecycleHookChild servers MISSING", "LifecycleMacroParent servers MISSING",
+                    "LifecycleBusEffect servers REGISTERED")
+# AudioServer releases its effect when Swift can no longer queue the native release, so the effect and its instance
+# leak. The effect's class must then stay registered.
+SHUTDOWN_LEAKS = 2
+SHUTDOWN_STILL_REGISTERED = ["LifecycleBusEffect"]
+STILL_REGISTERED = re.compile(r"Extension class '(\w+)' is still registered at exit")
 
 
 def crash_report(scenario, pid, started, output_dir):
@@ -65,7 +88,7 @@ def arguments():
     parser.add_argument("--godot", default="godot", help="Godot executable path or command")
     parser.add_argument("--output-dir", required=True, type=Path)
     # "both" is the old name of "all", from when there were two scenarios.
-    parser.add_argument("--scenario", choices=("defaults", "unload", "modules", "late", "all", "both"), default="all")
+    parser.add_argument("--scenario", choices=(*EXTENSIONS, "all", "both"), default="all")
     parser.add_argument("--expect-shutdown-crash", action="store_true")
     parser.add_argument("--expect-unload-leak", action="store_true")
     parser.add_argument("--expect-module-crash", action="store_true")
@@ -85,7 +108,7 @@ def arguments():
 
 
 def prepare_project(scenario, project, binaries):
-    shutil.copytree(FIXTURES / scenario, project)
+    shutil.copytree(FIXTURES / PROJECTS.get(scenario, scenario), project)
     destination = project / "bin"
     destination.mkdir()
     for library in binaries:
@@ -94,6 +117,7 @@ def prepare_project(scenario, project, binaries):
                "LifecycleExtensionA": "lifecycle_a_entry_point",
                "LifecycleExtensionB": "lifecycle_b_entry_point",
                "LifecycleModuleExtension": "lifecycle_modules_entry_point",
+               "LifecycleShutdownExtension": "lifecycle_shutdown_entry_point",
                "LifecycleLateExtension": "lifecycle_late_entry_point"}
     for name in EXTENSIONS[scenario]:
         library = next((item for item in binaries if item.name in
@@ -107,7 +131,7 @@ def prepare_project(scenario, project, binaries):
             "windows" if library.suffix == ".dll" else "linux")
         descriptor += f'{platform}="res://bin/{library.name}"\n'
         (destination / (name + ".gdextension")).write_text(descriptor)
-    if scenario in ("defaults", "modules", "late"):
+    if scenario != "unload":
         # These run without an import, which is what would list the extensions for loading.
         cache = project / ".godot"
         cache.mkdir()
@@ -121,9 +145,9 @@ def run_scenario(args, scenario, binaries):
         project = Path(temporary) / "project"
         prepare_project(scenario, project, binaries)
         command = [args.godot, "--headless", "--path", str(project)]
-        if scenario == "defaults":
+        if scenario in ("defaults", "kept"):
             command += ["--editor", "--import"]
-        elif scenario == "modules":
+        elif scenario in ("modules", "shutdown"):
             command += ["--quit-after", "5"]
         elif scenario == "late":
             # Verbose, so Godot names the leaked instances.
@@ -131,6 +155,9 @@ def run_scenario(args, scenario, binaries):
         else:
             command += ["--script", "res://check.gd"]
         environment = os.environ.copy()
+        environment.pop("LIFECYCLE_KEEP_CLASSES", None)
+        if scenario == "kept":
+            environment["LIFECYCLE_KEEP_CLASSES"] = "1"
         # Use the copied libraries when a loader uses a search path.
         for key in ("DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH", "PATH"):
             environment[key] = str(project / "bin") + os.pathsep + environment.get(key, "")
@@ -152,7 +179,10 @@ def run_scenario(args, scenario, binaries):
         unrelated_failure = bool(re.search(
             r"SCRIPT ERROR|Parse Error|LIFECYCLE_FAILURE|Error loading extension|Can't open dynamic library",
             output, re.IGNORECASE))
-        for line in output.splitlines():
+        diagnostics = output
+        if scenario in ("defaults", "kept") and "Godot Engine v4.8." in output:
+            diagnostics = DEFAULTS_ICON_ERROR.sub("", output, count=1)
+        for line in diagnostics.splitlines():
             if line.startswith("ERROR:"):
                 expected_leak_error = (scenario == "unload" and args.expect_unload_leak and
                                        ("LIFECYCLE_LEAK:" in line or
@@ -161,12 +191,15 @@ def run_scenario(args, scenario, binaries):
                     unrelated_failure = True
         exit_instance_leaks = sum(int(count) for count in re.findall(
             r"(\d+) ObjectDB instances? (?:was|were) leaked at exit", output))
-        expects_failure = ((scenario == "unload" and args.expect_unload_leak) or
+        expects_failure = ((scenario == "defaults" and args.expect_shutdown_crash) or
+                           (scenario == "unload" and args.expect_unload_leak) or
                            (scenario == "modules" and args.expect_module_crash))
-        if scenario in ("unload", "modules") and not expects_failure and exit_instance_leaks:
+        # The kept scenario leaks its node on purpose, and with it the cached default and the node's own value.
+        leaks_expected = scenario in ("kept", "shutdown")
+        if not leaks_expected and not expects_failure and exit_instance_leaks:
             unrelated_failure = True
-        # The accepted shutdown policy leaves the one cached default reference.
-        if scenario == "defaults" and exit_instance_leaks > 1:
+        still_registered = sorted(set(STILL_REGISTERED.findall(output)))
+        if not leaks_expected and not expects_failure and still_registered:
             unrelated_failure = True
         deferred_release = bool(
             re.search(r"callDeferred|call_deferredp", output, re.IGNORECASE) and
@@ -205,6 +238,20 @@ def run_scenario(args, scenario, binaries):
             expected = args.expect_module_crash
             passed = (not timed_out and not unrelated_failure and MODULES_READY in output and
                       ((crashed and module_release) if expected else returncode == 0))
+        elif scenario == "shutdown":
+            expected = False
+            passed = (not timed_out and not unrelated_failure and SHUTDOWN_READY in output and
+                      all("LIFECYCLE_CLASS: " + state in output for state in SHUTDOWN_CLASSES) and
+                      exit_instance_leaks <= SHUTDOWN_LEAKS and
+                      set(still_registered) <= set(SHUTDOWN_STILL_REGISTERED) and
+                      returncode == 0)
+        elif scenario == "kept":
+            expected = False
+            # Godot 4.8 names the classes that reach its final cleanup. Without that, this checks nothing.
+            reached_cleanup = ("LifecycleDefaultNode" in still_registered or
+                               "Godot Engine v4.7." in output)
+            passed = (not timed_out and not unrelated_failure and DEFAULTS_WARNING in output and
+                      reached_cleanup and returncode == 0)
         elif scenario == "defaults":
             ready = DEFAULTS_WARNING in output
             expected = args.expect_shutdown_crash
@@ -221,6 +268,7 @@ def run_scenario(args, scenario, binaries):
         return {"scenario": scenario, "passed": passed, "returncode": returncode,
                 "timed_out": timed_out, "expected_failure": expected,
                 "exit_instance_leaks": exit_instance_leaks,
+                "still_registered": still_registered,
                 "deferred_release_evidence": deferred_release,
                 "module_release_evidence": module_release, "leaked_instance_ids": leaked_ids,
                 "log": str(log_path),

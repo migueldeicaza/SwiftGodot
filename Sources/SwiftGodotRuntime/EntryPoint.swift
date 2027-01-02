@@ -190,6 +190,13 @@ public func swiftGodotShouldInitializeClass(type: AnyClass) -> Bool {
 /// for scenarios where SwiftGodot is being used with multiple active Godot runtimes in the same process
 public var swiftGodotLibraryGeneration: UInt16 = 0
 
+/// True when `SwiftGodotRuntime` was compiled with the `with_multi_process` trait.
+#if SWIFTGODOT_WITH_MULTI_PROCESS
+public let swiftGodotRuntimeIsMultiProcess = true
+#else
+public let swiftGodotRuntimeIsMultiProcess = false
+#endif
+
 var extensionInitCallbacks: [OpaquePointer: ((ExtensionInitializationLevel) -> Void)] = [:]
 var extensionDeInitCallbacks: [OpaquePointer: ((ExtensionInitializationLevel) -> Void)] = [:]
 
@@ -216,6 +223,7 @@ func extension_initialize(userData: UnsafeMutableRawPointer?, l: GDExtensionInit
     // not whichever extension happened to load first into this runtime.
     if let userData {
         extensionInterface.setLibrary(userData)
+        setRegistrationLevel(level, library: userData)
     }
     if level == .core {
         // A host can start another engine in this process after an earlier one shut down. That engine has a new
@@ -238,6 +246,11 @@ func extension_initialize(userData: UnsafeMutableRawPointer?, l: GDExtensionInit
     if level == .editor {
         // After the callback, so classes registered at the `.editor` level are included.
         EditorInterop.loadRegisteredClassDocumentation()
+        if let userData {
+            // Builds with the editor's code reach this level even when they only run the game. A class registered from
+            // now on must outlast the `.scene` hook, which can still hold instances of it, as it does in exported games.
+            setRegistrationLevel(.scene, library: userData)
+        }
     }
 }
 
@@ -269,7 +282,10 @@ func extension_deinitialize(userData: UnsafeMutableRawPointer?, l: GDExtensionIn
         // Same as on the way in: `unregister` hands this token straight back to Godot, which
         // dereferences it as the `GDExtension` that owns the class.
         extensionInterface.setLibrary(userData)
+        setDeinitializationPhase(shuttingDown ? .shuttingDown : .unloading)
         callback(level)
+        unregisterRemainingClasses(library: userData, level: level)
+        setDeinitializationPhase(.none)
     }
     if shuttingDown {
         if level == .servers {
@@ -284,9 +300,10 @@ func extension_deinitialize(userData: UnsafeMutableRawPointer?, l: GDExtensionIn
             releaseLateReferences()
         }
     }
-    if level == .core, let key, extensionDeInitCallbacks[key] != nil {
+    if level == .core, let userData, let key, extensionDeInitCallbacks[key] != nil {
         // Last one, remove
         extensionDeInitCallbacks.removeValue(forKey: key)
+        setRegistrationLevel(nil, library: userData)
 
         // This extension's `GDExtension` object is freed as soon as we return, so the token must
         // not outlive it. Any other extension still loaded in this runtime is a valid one to fall
@@ -333,10 +350,30 @@ func toCallErrorType(_ godotCallError: GDExtensionCallErrorType) -> CallErrorTyp
     }
 }
 
-@_spi(SwiftGodotRuntimePrivate) public struct GodotInterface {
-    public let  mem_alloc: GDExtensionInterfaceMemAlloc
-    public let  mem_realloc: GDExtensionInterfaceMemRealloc
-    public let  mem_free: GDExtensionInterfaceMemFree
+@_spi(SwiftGodotRuntimePrivate)
+public enum ClassRegistrationInterface {
+    /// Godot 4.7+: `GDExtensionClassCreationInfo6` (`CreateInstance3`, `GetVirtual2`, `FreePropertyList2`).
+    case v6(GDExtensionInterfaceClassdbRegisterExtensionClass6)
+    /// Godot 4.5–4.6: `GDExtensionClassCreationInfo5` (`CreateInstance2`, `GetVirtual2`, `FreePropertyList2`).
+    case v5(GDExtensionInterfaceClassdbRegisterExtensionClass5)
+}
+
+@_spi(SwiftGodotRuntimePrivate)
+public enum ObjectConstructionInterface {
+    /// Godot 4.7+: `RefCounted` arrives with claimed ref (`count=1, count_init=0`); caller sends `NOTIFICATION_POSTINITIALIZE`.
+    case v3(GDExtensionInterfaceClassdbConstructObject3)
+    /// Godot 4.5–4.6: `RefCounted` arrives with unclaimed initial ref (`count=1, count_init=1`); caller sends `NOTIFICATION_POSTINITIALIZE`.
+    case v2(GDExtensionInterfaceClassdbConstructObject2)
+}
+
+/// Functions exposed by GDExtension, resolved once at startup into `gi`.
+///
+/// This is a class rather than a struct because every engine call reads one function from `gi`.
+/// When `gi` was a struct, code in other modules (all generated bindings) copied the whole struct out of the global to read it.
+/// The struct about 800 bytes, plus retains of `godotVersion`'s strings, on every call. Through a class reference, a
+/// read is one pointer load and one field load.
+@_spi(SwiftGodotRuntimePrivate) public final class GodotInterface {
+    public let  godotVersion: GodotVersion
 
     public let  print_error: GDExtensionInterfacePrintError
     public let  print_error_with_message: GDExtensionInterfacePrintErrorWithMessage
@@ -350,10 +387,11 @@ func toCallErrorType(_ godotCallError: GDExtensionCallErrorType) -> CallErrorTyp
 
     public let  get_native_struct_size: GDExtensionInterfaceGetNativeStructSize
 
-    public let  classdb_construct_object: GDExtensionInterfaceClassdbConstructObject
+    public let  classdb_construct_object: ObjectConstructionInterface
     public let  classdb_get_method_bind: GDExtensionInterfaceClassdbGetMethodBind
-    public let  classdb_get_class_tag: GDExtensionInterfaceClassdbGetClassTag
-    public let  classdb_register_extension_class: GDExtensionInterfaceClassdbRegisterExtensionClass2
+    /// Populated on Godot 4.5–4.6 only; `nil` on Godot 4.7+ (where `ClassDB.classExists` works at all levels).
+    public let  classdb_get_class_tag: GDExtensionInterfaceClassdbGetClassTag?
+    public let  classdb_register_extension_class: ClassRegistrationInterface
     public let  classdb_register_extension_class_signal: GDExtensionInterfaceClassdbRegisterExtensionClassSignal
     public let  classdb_register_extension_class_method: GDExtensionInterfaceClassdbRegisterExtensionClassMethod
     public let  classdb_register_extension_class_property: GDExtensionInterfaceClassdbRegisterExtensionClassProperty
@@ -369,7 +407,6 @@ func toCallErrorType(_ godotCallError: GDExtensionCallErrorType) -> CallErrorTyp
     public let  object_set_instance_binding: GDExtensionInterfaceObjectSetInstanceBinding
     public let  object_free_instance_binding: GDExtensionInterfaceObjectFreeInstanceBinding
     public let  object_get_class_name: GDExtensionInterfaceObjectGetClassName
-    public let  object_cast_to: GDExtensionInterfaceObjectCastTo
 
     public let  object_method_bind_ptrcall: GDExtensionInterfaceObjectMethodBindPtrcall
     public let  object_destroy: GDExtensionInterfaceObjectDestroy
@@ -470,7 +507,7 @@ func toCallErrorType(_ godotCallError: GDExtensionCallErrorType) -> CallErrorTyp
     public let  packed_vector4_array_operator_index: GDExtensionInterfacePackedVector4ArrayOperatorIndex?
     public let  packed_vector4_array_operator_index_const: GDExtensionInterfacePackedVector4ArrayOperatorIndexConst?
 
-    public let  callable_custom_create: GDExtensionInterfaceCallableCustomCreate
+    public let  callable_custom_create2: GDExtensionInterfaceCallableCustomCreate2
 
     public let  editor_add_plugin: GDExtensionInterfaceEditorAddPlugin
     public let  editor_remove_plugin: GDExtensionInterfaceEditorRemovePlugin
@@ -480,147 +517,419 @@ func toCallErrorType(_ godotCallError: GDExtensionCallErrorType) -> CallErrorTyp
     public let editor_help_load_xml_from_utf8_chars_and_len: GDExtensionsInterfaceEditorHelpLoadXmlFromUtf8CharsAndLen?
     /// Godot 4.5 and later.
     public let register_main_loop_callbacks: GDExtensionInterfaceRegisterMainLoopCallbacks?
+
+    /// Gives us the memberwise initializer a struct would've gotten. Called by `resolveGodotInterface`
+    init(
+        godotVersion: GodotVersion,
+        print_error: GDExtensionInterfacePrintError,
+        print_error_with_message: GDExtensionInterfacePrintErrorWithMessage,
+        print_warning: GDExtensionInterfacePrintWarning,
+        print_warning_with_message: GDExtensionInterfacePrintWarningWithMessage,
+        print_script_error: GDExtensionInterfacePrintScriptError,
+        print_script_error_with_message: GDExtensionInterfacePrintScriptErrorWithMessage,
+        string_new_with_utf8_chars: GDExtensionInterfaceStringNewWithUtf8Chars,
+        string_to_utf8_chars: GDExtensionInterfaceStringToUtf8Chars,
+        string_name_new_with_latin1_chars: GDExtensionInterfaceStringNameNewWithLatin1Chars,
+        get_native_struct_size: GDExtensionInterfaceGetNativeStructSize,
+        classdb_construct_object: ObjectConstructionInterface,
+        classdb_get_method_bind: GDExtensionInterfaceClassdbGetMethodBind,
+        classdb_get_class_tag: GDExtensionInterfaceClassdbGetClassTag?,
+        classdb_register_extension_class: ClassRegistrationInterface,
+        classdb_register_extension_class_signal: GDExtensionInterfaceClassdbRegisterExtensionClassSignal,
+        classdb_register_extension_class_method: GDExtensionInterfaceClassdbRegisterExtensionClassMethod,
+        classdb_register_extension_class_property: GDExtensionInterfaceClassdbRegisterExtensionClassProperty,
+        classdb_register_extension_class_property_group: GDExtensionInterfaceClassdbRegisterExtensionClassPropertyGroup,
+        classdb_register_extension_class_property_subgroup: GDExtensionInterfaceClassdbRegisterExtensionClassPropertySubgroup,
+        classdb_register_extension_class_integer_constant: GDExtensionInterfaceClassdbRegisterExtensionClassIntegerConstant,
+        classdb_unregister_extension_class: GDExtensionInterfaceClassdbUnregisterExtensionClass,
+        object_set_instance: GDExtensionInterfaceObjectSetInstance,
+        object_get_instance_binding: GDExtensionInterfaceObjectGetInstanceBinding,
+        object_get_instance_from_id: GDExtensionInterfaceObjectGetInstanceFromId,
+        object_get_instance_id: GDExtensionInterfaceObjectGetInstanceId,
+        object_set_instance_binding: GDExtensionInterfaceObjectSetInstanceBinding,
+        object_free_instance_binding: GDExtensionInterfaceObjectFreeInstanceBinding,
+        object_get_class_name: GDExtensionInterfaceObjectGetClassName,
+        object_method_bind_ptrcall: GDExtensionInterfaceObjectMethodBindPtrcall,
+        object_destroy: GDExtensionInterfaceObjectDestroy,
+        object_has_script_method: GDExtensionInterfaceObjectHasScriptMethod?,
+        object_call_script_method: GDExtensionInterfaceObjectCallScriptMethod?,
+        script_instance_create3: GDExtensionInterfaceScriptInstanceCreate3,
+        placeholder_script_instance_create: GDExtensionInterfacePlaceHolderScriptInstanceCreate,
+        placeholder_script_instance_update: GDExtensionInterfacePlaceHolderScriptInstanceUpdate,
+        global_get_singleton: GDExtensionInterfaceGlobalGetSingleton,
+        ref_get_object: GDExtensionInterfaceRefGetObject,
+        ref_set_object: GDExtensionInterfaceRefSetObject,
+        object_method_bind_call: GDExtensionInterfaceObjectMethodBindCall,
+        variant_new_nil: GDExtensionInterfaceVariantNewNil,
+        variant_new_copy: @convention(c) (UnsafeMutableRawPointer?, UnsafeRawPointer?) -> Void,
+        variant_evaluate: GDExtensionInterfaceVariantEvaluate,
+        variant_hash: GDExtensionInterfaceVariantHash,
+        variant_destroy: @convention(c) (UnsafeMutableRawPointer?) -> Void,
+        variant_get: GDExtensionInterfaceVariantGet,
+        variant_set: GDExtensionInterfaceVariantSet,
+        variant_get_type: GDExtensionInterfaceVariantGetType,
+        variant_get_type_name: GDExtensionInterfaceVariantGetTypeName,
+        variant_stringify: GDExtensionInterfaceVariantStringify,
+        variant_call: GDExtensionInterfaceVariantCall,
+        variant_call_static: GDExtensionInterfaceVariantCallStatic,
+        variant_get_indexed: GDExtensionInterfaceVariantGetIndexed,
+        variant_set_indexed: GDExtensionInterfaceVariantSetIndexed,
+        variant_construct: GDExtensionInterfaceVariantConstruct,
+        variant_get_ptr_constructor: GDExtensionInterfaceVariantGetPtrConstructor,
+        variant_get_ptr_builtin_method: GDExtensionInterfaceVariantGetPtrBuiltinMethod,
+        variant_get_ptr_operator_evaluator: GDExtensionInterfaceVariantGetPtrOperatorEvaluator,
+        variant_get_ptr_utility_function: GDExtensionInterfaceVariantGetPtrUtilityFunction,
+        variant_get_ptr_destructor: GDExtensionInterfaceVariantGetPtrDestructor,
+        variant_get_ptr_indexed_getter: GDExtensionInterfaceVariantGetPtrIndexedGetter,
+        variant_get_ptr_indexed_setter: GDExtensionInterfaceVariantGetPtrIndexedSetter,
+        variant_get_ptr_keyed_checker: GDExtensionInterfaceVariantGetPtrKeyedChecker,
+        variant_get_ptr_keyed_getter: GDExtensionInterfaceVariantGetPtrKeyedGetter,
+        variant_get_ptr_keyed_setter: GDExtensionInterfaceVariantGetPtrKeyedSetter,
+        variant_get_named: GDExtensionInterfaceVariantGetNamed,
+        get_variant_from_type_constructor: GDExtensionInterfaceGetVariantFromTypeConstructor,
+        get_variant_to_type_constructor: GDExtensionInterfaceGetVariantToTypeConstructor,
+        array_operator_index: GDExtensionInterfaceArrayOperatorIndex,
+        array_set_typed: GDExtensionInterfaceArraySetTyped,
+        packed_string_array_operator_index: GDExtensionInterfacePackedStringArrayOperatorIndex,
+        packed_string_array_operator_index_const: GDExtensionInterfacePackedStringArrayOperatorIndexConst,
+        packed_byte_array_operator_index: GDExtensionInterfacePackedByteArrayOperatorIndex,
+        packed_byte_array_operator_index_const: GDExtensionInterfacePackedByteArrayOperatorIndexConst,
+        packed_color_array_operator_index: GDExtensionInterfacePackedColorArrayOperatorIndex,
+        packed_color_array_operator_index_const: GDExtensionInterfacePackedColorArrayOperatorIndexConst,
+        packed_float32_array_operator_index: GDExtensionInterfacePackedFloat32ArrayOperatorIndex,
+        packed_float32_array_operator_index_const: GDExtensionInterfacePackedFloat32ArrayOperatorIndexConst,
+        packed_float64_array_operator_index: GDExtensionInterfacePackedFloat64ArrayOperatorIndex,
+        packed_float64_array_operator_index_const: GDExtensionInterfacePackedFloat64ArrayOperatorIndexConst,
+        packed_int32_array_operator_index: GDExtensionInterfacePackedInt32ArrayOperatorIndex,
+        packed_int32_array_operator_index_const: GDExtensionInterfacePackedInt32ArrayOperatorIndexConst,
+        packed_int64_array_operator_index: GDExtensionInterfacePackedInt64ArrayOperatorIndex,
+        packed_int64_array_operator_index_const: GDExtensionInterfacePackedInt64ArrayOperatorIndexConst,
+        packed_vector2_array_operator_index: GDExtensionInterfacePackedVector2ArrayOperatorIndex,
+        packed_vector2_array_operator_index_const: GDExtensionInterfacePackedVector2ArrayOperatorIndexConst,
+        packed_vector3_array_operator_index: GDExtensionInterfacePackedVector3ArrayOperatorIndex,
+        packed_vector3_array_operator_index_const: GDExtensionInterfacePackedVector3ArrayOperatorIndexConst,
+        packed_vector4_array_operator_index: GDExtensionInterfacePackedVector4ArrayOperatorIndex?,
+        packed_vector4_array_operator_index_const: GDExtensionInterfacePackedVector4ArrayOperatorIndexConst?,
+        callable_custom_create2: GDExtensionInterfaceCallableCustomCreate2,
+        editor_add_plugin: GDExtensionInterfaceEditorAddPlugin,
+        editor_remove_plugin: GDExtensionInterfaceEditorRemovePlugin,
+        get_library_path: GDExtensionInterfaceGetLibraryPath,
+        editor_help_load_xml_from_utf8_chars: GDExtensionsInterfaceEditorHelpLoadXmlFromUtf8Chars?,
+        editor_help_load_xml_from_utf8_chars_and_len: GDExtensionsInterfaceEditorHelpLoadXmlFromUtf8CharsAndLen?,
+        register_main_loop_callbacks: GDExtensionInterfaceRegisterMainLoopCallbacks?
+    ) {
+        self.godotVersion = godotVersion
+        self.print_error = print_error
+        self.print_error_with_message = print_error_with_message
+        self.print_warning = print_warning
+        self.print_warning_with_message = print_warning_with_message
+        self.print_script_error = print_script_error
+        self.print_script_error_with_message = print_script_error_with_message
+        self.string_new_with_utf8_chars = string_new_with_utf8_chars
+        self.string_to_utf8_chars = string_to_utf8_chars
+        self.string_name_new_with_latin1_chars = string_name_new_with_latin1_chars
+        self.get_native_struct_size = get_native_struct_size
+        self.classdb_construct_object = classdb_construct_object
+        self.classdb_get_method_bind = classdb_get_method_bind
+        self.classdb_get_class_tag = classdb_get_class_tag
+        self.classdb_register_extension_class = classdb_register_extension_class
+        self.classdb_register_extension_class_signal = classdb_register_extension_class_signal
+        self.classdb_register_extension_class_method = classdb_register_extension_class_method
+        self.classdb_register_extension_class_property = classdb_register_extension_class_property
+        self.classdb_register_extension_class_property_group = classdb_register_extension_class_property_group
+        self.classdb_register_extension_class_property_subgroup = classdb_register_extension_class_property_subgroup
+        self.classdb_register_extension_class_integer_constant = classdb_register_extension_class_integer_constant
+        self.classdb_unregister_extension_class = classdb_unregister_extension_class
+        self.object_set_instance = object_set_instance
+        self.object_get_instance_binding = object_get_instance_binding
+        self.object_get_instance_from_id = object_get_instance_from_id
+        self.object_get_instance_id = object_get_instance_id
+        self.object_set_instance_binding = object_set_instance_binding
+        self.object_free_instance_binding = object_free_instance_binding
+        self.object_get_class_name = object_get_class_name
+        self.object_method_bind_ptrcall = object_method_bind_ptrcall
+        self.object_destroy = object_destroy
+        self.object_has_script_method = object_has_script_method
+        self.object_call_script_method = object_call_script_method
+        self.script_instance_create3 = script_instance_create3
+        self.placeholder_script_instance_create = placeholder_script_instance_create
+        self.placeholder_script_instance_update = placeholder_script_instance_update
+        self.global_get_singleton = global_get_singleton
+        self.ref_get_object = ref_get_object
+        self.ref_set_object = ref_set_object
+        self.object_method_bind_call = object_method_bind_call
+        self.variant_new_nil = variant_new_nil
+        self.variant_new_copy = variant_new_copy
+        self.variant_evaluate = variant_evaluate
+        self.variant_hash = variant_hash
+        self.variant_destroy = variant_destroy
+        self.variant_get = variant_get
+        self.variant_set = variant_set
+        self.variant_get_type = variant_get_type
+        self.variant_get_type_name = variant_get_type_name
+        self.variant_stringify = variant_stringify
+        self.variant_call = variant_call
+        self.variant_call_static = variant_call_static
+        self.variant_get_indexed = variant_get_indexed
+        self.variant_set_indexed = variant_set_indexed
+        self.variant_construct = variant_construct
+        self.variant_get_ptr_constructor = variant_get_ptr_constructor
+        self.variant_get_ptr_builtin_method = variant_get_ptr_builtin_method
+        self.variant_get_ptr_operator_evaluator = variant_get_ptr_operator_evaluator
+        self.variant_get_ptr_utility_function = variant_get_ptr_utility_function
+        self.variant_get_ptr_destructor = variant_get_ptr_destructor
+        self.variant_get_ptr_indexed_getter = variant_get_ptr_indexed_getter
+        self.variant_get_ptr_indexed_setter = variant_get_ptr_indexed_setter
+        self.variant_get_ptr_keyed_checker = variant_get_ptr_keyed_checker
+        self.variant_get_ptr_keyed_getter = variant_get_ptr_keyed_getter
+        self.variant_get_ptr_keyed_setter = variant_get_ptr_keyed_setter
+        self.variant_get_named = variant_get_named
+        self.get_variant_from_type_constructor = get_variant_from_type_constructor
+        self.get_variant_to_type_constructor = get_variant_to_type_constructor
+        self.array_operator_index = array_operator_index
+        self.array_set_typed = array_set_typed
+        self.packed_string_array_operator_index = packed_string_array_operator_index
+        self.packed_string_array_operator_index_const = packed_string_array_operator_index_const
+        self.packed_byte_array_operator_index = packed_byte_array_operator_index
+        self.packed_byte_array_operator_index_const = packed_byte_array_operator_index_const
+        self.packed_color_array_operator_index = packed_color_array_operator_index
+        self.packed_color_array_operator_index_const = packed_color_array_operator_index_const
+        self.packed_float32_array_operator_index = packed_float32_array_operator_index
+        self.packed_float32_array_operator_index_const = packed_float32_array_operator_index_const
+        self.packed_float64_array_operator_index = packed_float64_array_operator_index
+        self.packed_float64_array_operator_index_const = packed_float64_array_operator_index_const
+        self.packed_int32_array_operator_index = packed_int32_array_operator_index
+        self.packed_int32_array_operator_index_const = packed_int32_array_operator_index_const
+        self.packed_int64_array_operator_index = packed_int64_array_operator_index
+        self.packed_int64_array_operator_index_const = packed_int64_array_operator_index_const
+        self.packed_vector2_array_operator_index = packed_vector2_array_operator_index
+        self.packed_vector2_array_operator_index_const = packed_vector2_array_operator_index_const
+        self.packed_vector3_array_operator_index = packed_vector3_array_operator_index
+        self.packed_vector3_array_operator_index_const = packed_vector3_array_operator_index_const
+        self.packed_vector4_array_operator_index = packed_vector4_array_operator_index
+        self.packed_vector4_array_operator_index_const = packed_vector4_array_operator_index_const
+        self.callable_custom_create2 = callable_custom_create2
+        self.editor_add_plugin = editor_add_plugin
+        self.editor_remove_plugin = editor_remove_plugin
+        self.get_library_path = get_library_path
+        self.editor_help_load_xml_from_utf8_chars = editor_help_load_xml_from_utf8_chars
+        self.editor_help_load_xml_from_utf8_chars_and_len = editor_help_load_xml_from_utf8_chars_and_len
+        self.register_main_loop_callbacks = register_main_loop_callbacks
+    }
 }
 
+/// Set once by `loadGodotInterface` before any engine call. After that it's only ever read so reads skip the
+/// dynamic exclusivity check.
+@exclusivity(unchecked)
 @_spi(SwiftGodotRuntimePrivate) public var gi: GodotInterface!
 
-func loadGodotInterface(_ godotGetProcAddrPtr: GDExtensionInterfaceGetProcAddress) {
+@_spi(SwiftGodotRuntimePrivate)
+public enum GodotInterfaceLoadError: Error, Equatable, CustomStringConvertible {
+    case missingVersionFunction
+    case missingClassRegistrationFunction
+    case missingObjectConstructionFunction
+    case missingFunction(String)
 
-    func load<T>(_ name: String) -> T {
-        let rawPtr = godotGetProcAddrPtr(name)
+    public var description: String {
+        switch self {
+        case .missingVersionFunction:
+            return "Can not load get_godot_version2 from Godot's interface (Godot 4.5+ is required)"
+        case .missingClassRegistrationFunction:
+            return "Can not load classdb_register_extension_class6 or 5 from Godot's interface (Godot 4.5+ is required)"
+        case .missingObjectConstructionFunction:
+            return "Can not load classdb_construct_object3 or 2 from Godot's interface (Godot 4.5+ is required)"
+        case .missingFunction(let name):
+            return "Can not load method \(name) from Godot's interface"
+        }
+    }
+}
 
-        guard let rawPtr else {
-            fatalError("Can not load method \(name) from Godot's interface")
+/// Resolves Godot's GDExtension interface table using a caller-supplied lookup closure,
+/// without mutating global runtime state.
+@_spi(SwiftGodotRuntimePrivate)
+public func resolveGodotInterface(
+    lookup: (String) -> UnsafeRawPointer?,
+    readVersion2: (UnsafeRawPointer) -> GodotVersion
+) throws -> GodotInterface {
+    func load<T>(_ name: String) throws -> T {
+        guard let rawPtr = lookup(name) else {
+            throw GodotInterfaceLoadError.missingFunction(name)
         }
         return unsafeBitCast(rawPtr, to: T.self)
-        //
-        //        let ass = rawPtr.assumingMemoryBound(to: T.self).pointee
-        //        print ("For \(name) got the address \(rawPtr) and assigning \(ass)")
-        //        return rawPtr.assumingMemoryBound(to: T.self).pointee
     }
 
     func loadOptional<T>(_ name: String) -> T? {
-        guard let rawPtr = godotGetProcAddrPtr(name) else {
+        guard let rawPtr = lookup(name) else {
             return nil
         }
         return unsafeBitCast(rawPtr, to: T.self)
     }
 
-    gi = GodotInterface(
-        mem_alloc: load("mem_alloc"),
-        mem_realloc: load("mem_realloc"),
-        mem_free: load("mem_free"),
+    // Godot 4.5 added this function, so its absence also identifies an engine that is too old.
+    guard let versionPtr = lookup("get_godot_version2") else {
+        throw GodotInterfaceLoadError.missingVersionFunction
+    }
+    let godotVersion = readVersion2(versionPtr)
 
-        print_error: load("print_error"),
-        print_error_with_message: load("print_error_with_message"),
-        print_warning: load("print_warning"),
-        print_warning_with_message: load("print_warning_with_message"),
-        print_script_error: load("print_script_error"),
-        print_script_error_with_message: load("print_script_error_with_message"),
+    // On Godot 4.5–4.6, ClassDB is not registered at the `.core` initialization level, so
+    // `register` requires `classdb_get_class_tag`. On 4.7+, `ClassDB.classExists` is available
+    // at all levels and we avoid even probing the deprecated symbol.
+    let classdbGetClassTag: GDExtensionInterfaceClassdbGetClassTag? =
+        godotVersion < .v4_7 ? try load("classdb_get_class_tag") : nil
 
-        string_new_with_utf8_chars: load("string_new_with_utf8_chars"),
-        string_to_utf8_chars: load("string_to_utf8_chars"),
-        string_name_new_with_latin1_chars: load("string_name_new_with_latin1_chars"),
+    let classRegistration: ClassRegistrationInterface
+    if godotVersion >= .v4_7,
+       let fn: GDExtensionInterfaceClassdbRegisterExtensionClass6 = loadOptional("classdb_register_extension_class6") {
+        classRegistration = .v6(fn)
+    } else if let fn: GDExtensionInterfaceClassdbRegisterExtensionClass5 = loadOptional("classdb_register_extension_class5") {
+        classRegistration = .v5(fn)
+    } else {
+        throw GodotInterfaceLoadError.missingClassRegistrationFunction
+    }
 
-        get_native_struct_size: load("get_native_struct_size"),
+    let objectConstruction: ObjectConstructionInterface
+    if godotVersion >= .v4_7,
+       let fn: GDExtensionInterfaceClassdbConstructObject3 = loadOptional("classdb_construct_object3") {
+        objectConstruction = .v3(fn)
+    } else if let fn: GDExtensionInterfaceClassdbConstructObject2 = loadOptional("classdb_construct_object2") {
+        objectConstruction = .v2(fn)
+    } else {
+        throw GodotInterfaceLoadError.missingObjectConstructionFunction
+    }
 
-        classdb_construct_object: load("classdb_construct_object"),
-        classdb_get_method_bind: load("classdb_get_method_bind"),
-        classdb_get_class_tag: load("classdb_get_class_tag"),
+    return GodotInterface(
+        godotVersion: godotVersion,
 
-        classdb_register_extension_class: load("classdb_register_extension_class2"),
-        classdb_register_extension_class_signal: load("classdb_register_extension_class_signal"),
-        classdb_register_extension_class_method: load("classdb_register_extension_class_method"),
-        classdb_register_extension_class_property: load("classdb_register_extension_class_property"),
-        classdb_register_extension_class_property_group: load("classdb_register_extension_class_property_group"),
-        classdb_register_extension_class_property_subgroup: load("classdb_register_extension_class_property_subgroup"),
-        classdb_register_extension_class_integer_constant: load("classdb_register_extension_class_integer_constant"),
-        classdb_unregister_extension_class: load("classdb_unregister_extension_class"),
-        
-        object_set_instance: load("object_set_instance"),
-        object_get_instance_binding: load("object_get_instance_binding"),
-        object_get_instance_from_id: load("object_get_instance_from_id"),
-        object_get_instance_id: load("object_get_instance_id"),
-        object_set_instance_binding: load("object_set_instance_binding"),
-        object_free_instance_binding: load("object_free_instance_binding"),
-        object_get_class_name: load("object_get_class_name"),
-        object_cast_to: load("object_cast_to"),
-        object_method_bind_ptrcall: load("object_method_bind_ptrcall"),
-        object_destroy: load("object_destroy"),
+        print_error: try load("print_error"),
+        print_error_with_message: try load("print_error_with_message"),
+        print_warning: try load("print_warning"),
+        print_warning_with_message: try load("print_warning_with_message"),
+        print_script_error: try load("print_script_error"),
+        print_script_error_with_message: try load("print_script_error_with_message"),
+
+        string_new_with_utf8_chars: try load("string_new_with_utf8_chars"),
+        string_to_utf8_chars: try load("string_to_utf8_chars"),
+        string_name_new_with_latin1_chars: try load("string_name_new_with_latin1_chars"),
+
+        get_native_struct_size: try load("get_native_struct_size"),
+
+        classdb_construct_object: objectConstruction,
+        classdb_get_method_bind: try load("classdb_get_method_bind"),
+        classdb_get_class_tag: classdbGetClassTag,
+
+        classdb_register_extension_class: classRegistration,
+        classdb_register_extension_class_signal: try load("classdb_register_extension_class_signal"),
+        classdb_register_extension_class_method: try load("classdb_register_extension_class_method"),
+        classdb_register_extension_class_property: try load("classdb_register_extension_class_property"),
+        classdb_register_extension_class_property_group: try load("classdb_register_extension_class_property_group"),
+        classdb_register_extension_class_property_subgroup: try load("classdb_register_extension_class_property_subgroup"),
+        classdb_register_extension_class_integer_constant: try load("classdb_register_extension_class_integer_constant"),
+        classdb_unregister_extension_class: try load("classdb_unregister_extension_class"),
+
+        object_set_instance: try load("object_set_instance"),
+        object_get_instance_binding: try load("object_get_instance_binding"),
+        object_get_instance_from_id: try load("object_get_instance_from_id"),
+        object_get_instance_id: try load("object_get_instance_id"),
+        object_set_instance_binding: try load("object_set_instance_binding"),
+        object_free_instance_binding: try load("object_free_instance_binding"),
+        object_get_class_name: try load("object_get_class_name"),
+        object_method_bind_ptrcall: try load("object_method_bind_ptrcall"),
+        object_destroy: try load("object_destroy"),
 
         object_has_script_method: loadOptional("object_has_script_method"),
         object_call_script_method: loadOptional("object_call_script_method"),
 
-        script_instance_create3: load("script_instance_create3"),
-        placeholder_script_instance_create: load("placeholder_script_instance_create"),
-        placeholder_script_instance_update: load("placeholder_script_instance_update"),
+        script_instance_create3: try load("script_instance_create3"),
+        placeholder_script_instance_create: try load("placeholder_script_instance_create"),
+        placeholder_script_instance_update: try load("placeholder_script_instance_update"),
 
-        global_get_singleton: load("global_get_singleton"),
-        ref_get_object: load("ref_get_object"),
-        ref_set_object: load("ref_set_object"),
-        object_method_bind_call: load("object_method_bind_call"),
+        global_get_singleton: try load("global_get_singleton"),
+        ref_get_object: try load("ref_get_object"),
+        ref_set_object: try load("ref_set_object"),
+        object_method_bind_call: try load("object_method_bind_call"),
 
-        variant_new_nil: load("variant_new_nil"),
-        variant_new_copy: load("variant_new_copy"),
-        variant_evaluate: load("variant_evaluate"),
-        variant_hash: load("variant_hash"),
-        variant_destroy: load("variant_destroy"),
-        variant_get: load("variant_get"),
-        variant_set: load("variant_set"),
-        variant_get_type: load("variant_get_type"),
-        variant_get_type_name: load("variant_get_type_name"),
-        variant_stringify: load("variant_stringify"),
-        variant_call: load("variant_call"),
-        variant_call_static: load("variant_call_static"),
-        variant_get_indexed: load("variant_get_indexed"),
-        variant_set_indexed: load("variant_set_indexed"),
-        variant_construct: load("variant_construct"),
-        variant_get_ptr_constructor: load("variant_get_ptr_constructor"),
-        variant_get_ptr_builtin_method: load("variant_get_ptr_builtin_method"),
-        variant_get_ptr_operator_evaluator: load("variant_get_ptr_operator_evaluator"),
-        variant_get_ptr_utility_function: load("variant_get_ptr_utility_function"),
-        variant_get_ptr_destructor: load("variant_get_ptr_destructor"),
-        variant_get_ptr_indexed_getter: load("variant_get_ptr_indexed_getter"),
-        variant_get_ptr_indexed_setter: load("variant_get_ptr_indexed_setter"),
-        variant_get_ptr_keyed_checker: load("variant_get_ptr_keyed_checker"),
-        variant_get_ptr_keyed_getter: load("variant_get_ptr_keyed_getter"),
-        variant_get_ptr_keyed_setter: load("variant_get_ptr_keyed_setter"),
-        variant_get_named: load("variant_get_named"),
-        get_variant_from_type_constructor: load("get_variant_from_type_constructor"),
-        get_variant_to_type_constructor: load("get_variant_to_type_constructor"),
-        array_operator_index: load("array_operator_index"),
-        array_set_typed: load("array_set_typed"),
+        variant_new_nil: try load("variant_new_nil"),
+        variant_new_copy: try load("variant_new_copy"),
+        variant_evaluate: try load("variant_evaluate"),
+        variant_hash: try load("variant_hash"),
+        variant_destroy: try load("variant_destroy"),
+        variant_get: try load("variant_get"),
+        variant_set: try load("variant_set"),
+        variant_get_type: try load("variant_get_type"),
+        variant_get_type_name: try load("variant_get_type_name"),
+        variant_stringify: try load("variant_stringify"),
+        variant_call: try load("variant_call"),
+        variant_call_static: try load("variant_call_static"),
+        variant_get_indexed: try load("variant_get_indexed"),
+        variant_set_indexed: try load("variant_set_indexed"),
+        variant_construct: try load("variant_construct"),
+        variant_get_ptr_constructor: try load("variant_get_ptr_constructor"),
+        variant_get_ptr_builtin_method: try load("variant_get_ptr_builtin_method"),
+        variant_get_ptr_operator_evaluator: try load("variant_get_ptr_operator_evaluator"),
+        variant_get_ptr_utility_function: try load("variant_get_ptr_utility_function"),
+        variant_get_ptr_destructor: try load("variant_get_ptr_destructor"),
+        variant_get_ptr_indexed_getter: try load("variant_get_ptr_indexed_getter"),
+        variant_get_ptr_indexed_setter: try load("variant_get_ptr_indexed_setter"),
+        variant_get_ptr_keyed_checker: try load("variant_get_ptr_keyed_checker"),
+        variant_get_ptr_keyed_getter: try load("variant_get_ptr_keyed_getter"),
+        variant_get_ptr_keyed_setter: try load("variant_get_ptr_keyed_setter"),
+        variant_get_named: try load("variant_get_named"),
+        get_variant_from_type_constructor: try load("get_variant_from_type_constructor"),
+        get_variant_to_type_constructor: try load("get_variant_to_type_constructor"),
+        array_operator_index: try load("array_operator_index"),
+        array_set_typed: try load("array_set_typed"),
 
-        packed_string_array_operator_index: load("packed_string_array_operator_index"),
-        packed_string_array_operator_index_const: load("packed_string_array_operator_index_const"),
-        packed_byte_array_operator_index: load("packed_byte_array_operator_index"),
-        packed_byte_array_operator_index_const: load("packed_byte_array_operator_index_const"),
-        packed_color_array_operator_index: load("packed_color_array_operator_index"),
-        packed_color_array_operator_index_const: load("packed_color_array_operator_index_const"),
-        packed_float32_array_operator_index: load("packed_float32_array_operator_index"),
-        packed_float32_array_operator_index_const: load("packed_float32_array_operator_index_const"),
-        packed_float64_array_operator_index: load("packed_float64_array_operator_index"),
-        packed_float64_array_operator_index_const: load("packed_float64_array_operator_index_const"),
-        packed_int32_array_operator_index: load("packed_int32_array_operator_index"),
-        packed_int32_array_operator_index_const: load("packed_int32_array_operator_index_const"),
-        packed_int64_array_operator_index: load("packed_int64_array_operator_index"),
-        packed_int64_array_operator_index_const: load("packed_int64_array_operator_index_const"),
-        packed_vector2_array_operator_index: load("packed_vector2_array_operator_index"),
-        packed_vector2_array_operator_index_const: load("packed_vector2_array_operator_index_const"),
-        packed_vector3_array_operator_index: load("packed_vector3_array_operator_index"),
-        packed_vector3_array_operator_index_const: load("packed_vector3_array_operator_index_const"),
+        packed_string_array_operator_index: try load("packed_string_array_operator_index"),
+        packed_string_array_operator_index_const: try load("packed_string_array_operator_index_const"),
+        packed_byte_array_operator_index: try load("packed_byte_array_operator_index"),
+        packed_byte_array_operator_index_const: try load("packed_byte_array_operator_index_const"),
+        packed_color_array_operator_index: try load("packed_color_array_operator_index"),
+        packed_color_array_operator_index_const: try load("packed_color_array_operator_index_const"),
+        packed_float32_array_operator_index: try load("packed_float32_array_operator_index"),
+        packed_float32_array_operator_index_const: try load("packed_float32_array_operator_index_const"),
+        packed_float64_array_operator_index: try load("packed_float64_array_operator_index"),
+        packed_float64_array_operator_index_const: try load("packed_float64_array_operator_index_const"),
+        packed_int32_array_operator_index: try load("packed_int32_array_operator_index"),
+        packed_int32_array_operator_index_const: try load("packed_int32_array_operator_index_const"),
+        packed_int64_array_operator_index: try load("packed_int64_array_operator_index"),
+        packed_int64_array_operator_index_const: try load("packed_int64_array_operator_index_const"),
+        packed_vector2_array_operator_index: try load("packed_vector2_array_operator_index"),
+        packed_vector2_array_operator_index_const: try load("packed_vector2_array_operator_index_const"),
+        packed_vector3_array_operator_index: try load("packed_vector3_array_operator_index"),
+        packed_vector3_array_operator_index_const: try load("packed_vector3_array_operator_index_const"),
         packed_vector4_array_operator_index: loadOptional("packed_vector4_array_operator_index"),
         packed_vector4_array_operator_index_const: loadOptional("packed_vector4_array_operator_index_const"),
 
-        callable_custom_create: load("callable_custom_create"),
-        editor_add_plugin: load("editor_add_plugin"),
-        editor_remove_plugin: load("editor_remove_plugin"),
+        callable_custom_create2: try load("callable_custom_create2"),
+        editor_add_plugin: try load("editor_add_plugin"),
+        editor_remove_plugin: try load("editor_remove_plugin"),
 
-        get_library_path: load("get_library_path"),
+        get_library_path: try load("get_library_path"),
         editor_help_load_xml_from_utf8_chars: loadOptional("editor_help_load_xml_from_utf8_chars"),
         editor_help_load_xml_from_utf8_chars_and_len: loadOptional("editor_help_load_xml_from_utf8_chars_and_len"),
         register_main_loop_callbacks: loadOptional("register_main_loop_callbacks")
     )
+}
+
+func loadGodotInterface(_ godotGetProcAddrPtr: GDExtensionInterfaceGetProcAddress) {
+    do {
+        gi = try resolveGodotInterface(
+            lookup: { name in
+                guard let rawPtr = godotGetProcAddrPtr(name) else {
+                    return nil
+                }
+                return unsafeBitCast(rawPtr, to: UnsafeRawPointer.self)
+            },
+            readVersion2: { ptr in
+                let fn = unsafeBitCast(ptr, to: GDExtensionInterfaceGetGodotVersion2.self)
+                var raw = GDExtensionGodotVersion2()
+                fn(&raw)
+                return GodotVersion(raw)
+            }
+        )
+    } catch {
+        fatalError(String(describing: error))
+    }
 }
 
 ///

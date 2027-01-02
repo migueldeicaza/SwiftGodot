@@ -94,9 +94,7 @@ public func _invokeSetter<T>(
 ) where T: Object {
     do {
         let value = try arguments.argument(ofType: T.self, at: 0)
-        value._macroRcRef()
         set(value)
-        old._macroRcUnref()
     } catch {
         GD.printErr("\(error.description)")
     }
@@ -116,15 +114,12 @@ public func _invokeSetter<T>(
         
         guard let variant = variantOrNil else {
             // Expected nil, set to nil
-            old?._macroRcUnref()
             set(nil)
             return
         }
                 
         let value = try T.fromFastVariantOrThrow(variant)
-        value._macroRcRef()
         set(value)
-        old?._macroRcUnref()
     } catch let error as ArgumentAccessError {
         GD.printErr(error.description)
     } catch let error as VariantConversionError {
@@ -183,6 +178,25 @@ public func _invokeSetter<T>(
     do {
         let value = try arguments.argument(ofType: T.self, at: 0)
         set(value)
+    } catch {
+        GD.printErr(error.description)
+    }
+}
+
+/// Internal API. Godot enum.
+///
+/// Godot enums are both `VariantConvertible` (through `_GodotBridgeableEnum`) and `RawRepresentable`, so they match both
+/// overloads equally well. This more specific overload resolves the ambiguity.
+@inline(__always)
+@inlinable
+public func _invokeSetter<T>(
+    _ arguments: borrowing Arguments,
+    _ name: StaticString,
+    _ old: T,
+    _ set: (T) -> Void
+) where T: _GodotBridgeableEnum {
+    do {
+        set(try arguments.argument(ofType: T.self, at: 0))
     } catch {
         GD.printErr(error.description)
     }

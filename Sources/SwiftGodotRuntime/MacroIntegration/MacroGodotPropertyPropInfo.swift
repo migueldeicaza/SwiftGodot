@@ -95,16 +95,23 @@ public func _propInfo<Root, T>(
     )
 }
 
-func makeArrayHint<Element>(_ type: Element.Type) -> String where Element: _GodotContainerTypingParameter {
+/// Makes the hint for one element type of an exported container, in the `type/hint:hintString` format.
+///
+/// Use this string with ``PropertyHint/typeString``, as GDScript does for exported typed arrays and
+/// dictionaries. Godot reads this format only with that hint. With ``PropertyHint/arrayType`` or
+/// ``PropertyHint/dictionaryType``, `PackedScene` does not change the nodes in the container to
+/// `NodePath` values, and the saved scene loses the references.
+func makeContainerElementHint<Element>(_ type: Element.Type) -> String where Element: _GodotContainerTypingParameter {
     let vt = Element._variantType
 
     switch Element._variantType {
     case .object:
         let className = Element._className
-        if ClassDB.isParentClass(className, inherits: "Node") {
+        let engineClassName = (Element._NonOptionalType.self as? Object.Type)?.godotClassName ?? className
+        if ClassDB.isParentClass(engineClassName, inherits: "Node") {
             return "\(vt.rawValue)/\(PropertyHint.nodeType.rawValue):\(className)"
         }
-        if ClassDB.isParentClass(className, inherits: "Resource") {
+        if ClassDB.isParentClass(engineClassName, inherits: "Resource") {
             return "\(vt.rawValue)/\(PropertyHint.resourceType.rawValue):\(className)"
         }
         fallthrough
@@ -112,7 +119,7 @@ func makeArrayHint<Element>(_ type: Element.Type) -> String where Element: _Godo
         // TODO: I would need to determine what kind of
         // thing the Element is: StringName or String could
         // use their own encodings.
-        return "\(vt.rawValue)"
+        return "\(vt.rawValue):"
     }
 }
 /// Internal API. TypedArray of nullable (usually objects)
@@ -125,10 +132,10 @@ public func _propInfo<Root, Element>(
 ) -> PropInfo where Element: _GodotContainerTypingParameter {
     return TypedArray<Element?>._propInfo(
         name: name,
-        hint: userHint ?? .arrayType,
-        hintStr: userHintStr ?? makeArrayHint<Element>(Element.self),
+        hint: userHint ?? .typeString,
+        hintStr: userHintStr ?? makeContainerElementHint(Element.self),
         usage: userUsage
-    )
+    ).withAccessorHint(from: TypedArray<Element?>._returnValuePropInfo)
 }
 
 /// Internal API. TypedArray non-nullablemake
@@ -141,10 +148,29 @@ public func _propInfo<Root, Element>(
 ) -> PropInfo where Element: _GodotContainerTypingParameter {
     return TypedArray<Element>._propInfo(
         name: name,
-        hint: userHint ?? .arrayType,
-        hintStr: userHintStr ?? makeArrayHint<Element>(Element.self),
-        usage: userUsage,
-    )
+        hint: userHint ?? .typeString,
+        hintStr: userHintStr ?? makeContainerElementHint(Element.self),
+        usage: userUsage
+    ).withAccessorHint(from: TypedArray<Element>._returnValuePropInfo)
+}
+
+/// Internal API. TypedDictionary.
+public func _propInfo<Root, Key, Value>(
+    at keyPath: KeyPath<Root, TypedDictionary<Key, Value>>,
+    name: String,
+    userHint: PropertyHint? = nil,
+    userHintStr: String? = nil,
+    userUsage: PropertyUsageFlags? = nil
+) -> PropInfo where Key: _GodotContainerTypingParameter, Value: _GodotContainerTypingParameter {
+    // `TypedDictionary<Variant?, Variant?>` is a plain `Dictionary`, it has no element types to describe.
+    let isUntyped = Key._variantType == .nil && Value._variantType == .nil
+    let elementHints = isUntyped ? nil : "\(makeContainerElementHint(Key.self));\(makeContainerElementHint(Value.self))"
+    return TypedDictionary<Key, Value>._propInfo(
+        name: name,
+        hint: userHint ?? (isUntyped ? nil : .typeString),
+        hintStr: userHintStr ?? elementHints,
+        usage: userUsage
+    ).withAccessorHint(from: TypedDictionary<Key, Value>._returnValuePropInfo)
 }
 
 /// Internal API. Optional Builtin type. Facaded as Godot Variant, because Godot builtin types can't be nil, unlike objects.
@@ -176,8 +202,7 @@ public func _propInfo<Root, T>(
     userHintStr: String? = nil,
     userUsage: PropertyUsageFlags? = nil
 ) -> PropInfo where T: Object {
-    let typeName = String(describing: T.self)
-    if typeName == "Node" || ClassDB.isParentClass(StringName(typeName), inherits: "Node") {
+    if ClassDB.isParentClass(T.godotClassName, inherits: "Node") {
         var hint = userHint
         var hintStr = userHintStr
 
@@ -213,8 +238,7 @@ public func _propInfo<Root, T>(
     userHintStr: String? = nil,
     userUsage: PropertyUsageFlags? = nil
 ) -> PropInfo where T: Object {
-    let typeName = String(describing: T.self)
-    if typeName == "Node" || ClassDB.isParentClass(StringName(typeName), inherits: "Node") {
+    if ClassDB.isParentClass(T.godotClassName, inherits: "Node") {
         var hint = userHint
         var hintStr = userHintStr
 

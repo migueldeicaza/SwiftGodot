@@ -23,3 +23,4 @@ Package.resolved
 .swiftpm/xcode/xcshareddata/xcschemes
 GeneratedForDebug/
 Tests/SwiftGodotTestProject/test_results.json
+__pycache__/

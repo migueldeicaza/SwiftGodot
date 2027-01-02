@@ -13,8 +13,9 @@ The binary package contains four XCFrameworks:
 - `SwiftGodotMacroPlugin`, the prebuilt macro implementation
 
 The first three contain macOS Apple silicon and Intel slices, an iOS device
-slice, and iOS Simulator slices. Swift module interfaces are emitted in Release
-builds so compatible newer Swift compilers can consume the binaries.
+slice, iOS Simulator slices, a visionOS device slice, and visionOS Simulator
+slices. Swift module interfaces are emitted in Release builds so compatible
+newer Swift compilers can consume the binaries.
 
 ## The prebuilt macro plugin
 
@@ -60,8 +61,8 @@ The normal workflow `GITHUB_TOKEN` uploads assets to the SwiftGodot release.
 Publishing a GitHub release triggers `.github/workflows/binaries.yml`. It:
 
 1. checks out the release tag and pins Xcode 26.6 / Swift 6.3.3,
-2. builds macOS, iOS, and iOS Simulator Release frameworks and the macro
-   plugin,
+2. builds macOS, iOS, iOS Simulator, visionOS, and visionOS Simulator Release
+   frameworks and the macro plugin,
 3. packages one zip per XCFramework,
 4. generates and validates the SwiftGodotBinary manifest and source support
    targets through a separate consumer package, failing if the consumer

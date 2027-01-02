@@ -397,6 +397,18 @@ public struct Arguments: ~Copyable {
             throw .variantConversionError(.unexpectedContent(parsing: type, from: variantOrNil))
         }
     }
+
+    /// Returns a Godot enum value wrapped in argument at `index`.
+    ///
+    /// Godot enums are both `VariantConvertible` (through `_GodotBridgeableEnum`) and `RawRepresentable`, so they match
+    /// both overloads equally well. This more specific overload resolves the ambiguity.
+    @inline(__always)
+    @inlinable
+    public func argument<T>(ofType type: T.Type = T.self, at index: Int) throws(ArgumentAccessError) -> T where T: _GodotBridgeableEnum {
+        try withBorrowedFastVariant(at: index) { variantOrNil in
+            extract(T.self, from: variantOrNil)
+        }
+    }
 }
 
 /// This helper class is sued to access the arguments that Godot passes to functions

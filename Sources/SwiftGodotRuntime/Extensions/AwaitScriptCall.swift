@@ -57,6 +57,7 @@ public extension Object {
     /// method" - would also match ordinary script objects that happen to look like that,
     /// such as a job or request class.
     private var isSuspendedScriptCall: Bool {
-        isClass("GDScriptFunctionState")
+        guard let handle else { return false }
+        return objectIsClass(handle, "GDScriptFunctionState")
     }
 }
