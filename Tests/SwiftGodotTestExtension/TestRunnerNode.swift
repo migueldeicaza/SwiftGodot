@@ -76,6 +76,7 @@ public class TestRunnerNode: Node {
     private func runTestsAndReport() async {
         GD.print("=".repeated(60))
         GD.print("SwiftGodot Test Runner")
+        GD.print("Godot version: \(godotVersion) | Runtime mode: \(swiftGodotRuntimeIsMultiProcess ? "with_multi_process" : "single-process")")
         GD.print("=".repeated(60))
 
         let results = await runAllTests()
@@ -145,6 +146,8 @@ public class TestRunnerNode: Node {
         // later by deregisterTypes(), once every queue_free'd test instance has
         // actually been freed — not here, where instances may still be pending.
         for subclass in suiteType.registeredTypes {
+            // Two suites can use the same class. Register and remove it only once.
+            if registeredSubclasses.contains(where: { $0 == subclass }) { continue }
             register(type: subclass)
             registeredSubclasses.append(subclass)
         }

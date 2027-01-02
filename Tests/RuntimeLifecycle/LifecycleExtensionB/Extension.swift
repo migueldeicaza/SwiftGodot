@@ -6,6 +6,11 @@ class LifecycleFreedObject: Object {}
 
 @Godot
 class LifecycleProbeB: Node {
+    /// Wraps an object that Godot holds. The wrapper dies when this returns.
+    @Callable func wrapResource(resource: Resource?) -> Bool {
+        resource != nil
+    }
+
     @Callable
     func freeObject() -> Int64 {
         let object = LifecycleFreedObject()
@@ -21,4 +26,11 @@ class LifecycleProbeB: Node {
     }
 }
 
-#initSwiftExtension(cdecl: "lifecycle_b_entry_point", types: [LifecycleFreedObject.self, LifecycleProbeB.self])
+/// Both extensions have a class with this name. Godot takes it from the one that loads first.
+@Godot
+class LifecycleShared: RefCounted {}
+
+#initSwiftExtension(
+    cdecl: "lifecycle_b_entry_point",
+    types: [LifecycleFreedObject.self, LifecycleProbeB.self, LifecycleShared.self]
+)

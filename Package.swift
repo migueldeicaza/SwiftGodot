@@ -70,7 +70,6 @@ let stableInterfaceSettings: [SwiftSetting] = emitStableInterfaces ? [
         [
             "-enable-library-evolution",
             "-emit-module-interface",
-            "-Xfrontend", "-module-interface-preserve-types-as-written",
         ],
         .when(platforms: [.macOS, .iOS, .visionOS], configuration: .release)
     ),

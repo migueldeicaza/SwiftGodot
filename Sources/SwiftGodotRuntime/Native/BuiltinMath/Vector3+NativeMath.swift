@@ -13,7 +13,7 @@
 #if canImport(Darwin)
 import Darwin
 #elseif os(Windows)
-import ucrt
+import CRT
 import WinSDK
 #elseif canImport(Android)
 import Android
@@ -136,7 +136,7 @@ extension Vector3 {
     /// `Vector3::angle_to`.
     @inlinable @inline(__always)
     func nativeAngleTo(_ to: Vector3) -> Float {
-        return atan2(nativeCross(to).nativeLength(), nativeDot(to))
+        return _atan2(nativeCross(to).nativeLength(), nativeDot(to))
     }
 
     /// `Vector3::project`.

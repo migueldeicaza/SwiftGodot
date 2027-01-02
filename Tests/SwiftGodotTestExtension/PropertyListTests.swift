@@ -82,6 +82,17 @@ final class PropertyListTests {
         node.queueFree()
     }
     
+    public func testSetReceivesNil() {
+        let node = TestPropList()
+        node.set(property: "Special", value: Variant(12))
+        assertEqual(Int.fromVariant(node.get(property: "Special")), 12, "Did not receive same value back after setting `Special` value on node")
+
+        // `TestPropList._set` stores 0 for nil
+        node.set(property: "Special", value: nil)
+        assertEqual(Int.fromVariant(node.get(property: "Special")), 0, "`_set` was not called for a nil value")
+        node.queueFree()
+    }
+
     public func testStandardExportNotBroken() {
         let node = TestPropList()
         var foundStandard = false

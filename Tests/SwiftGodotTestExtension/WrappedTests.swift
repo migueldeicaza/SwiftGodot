@@ -193,6 +193,224 @@ final class DuplicateClassRegistrationTests {
 
         assertEqual(duplicateClassNames, ["DuplicateClassTestNode"])
         assertTrue(ClassDB.classExists(class: "DuplicateClassTestNode"))
-        assertTrue(registeredUserType(named: "DuplicateClassTestNode") === DuplicateClassTestNode.self)
+        assertTrue(registeredUserType(named: "DuplicateClassTestNode") == DuplicateClassTestNode.self)
+    }
+}
+
+@Godot
+private final class MethodLifetimeProbe: Object {}
+
+@Godot
+private final class OtherMethodLifetimeProbe: Object {}
+
+@Godot
+class MethodLifetimeParent: Object {}
+
+@Godot
+final class MethodLifetimeChild: MethodLifetimeParent {}
+
+private final class MethodCapture {
+    var calls = 0
+}
+
+private final class ReentrantCapture {
+    private let onDeinit: () -> Void
+
+    init(_ onDeinit: @escaping () -> Void) {
+        self.onDeinit = onDeinit
+    }
+
+    deinit {
+        onDeinit()
+    }
+}
+
+@SwiftGodotTestSuite
+final class MethodRegistrationTests {
+    private func checkLifetime(_ install: (StringName, MethodCapture) -> Void) {
+        let name: StringName = "MethodLifetimeProbe"
+        // Register the same type twice, with a fresh capture each time.
+        for _ in 0..<2 {
+            register(type: MethodLifetimeProbe.self)
+            weak var observed: MethodCapture?
+            do {
+                let capture = MethodCapture()
+                observed = capture
+                install(name, capture)
+            }
+
+            // Unregistering a different class must leave this method callable.
+            register(type: OtherMethodLifetimeProbe.self)
+            unregister(type: OtherMethodLifetimeProbe.self)
+            guard observed != nil else {
+                fail("Released a method capture while its owner was still registered")
+                unregister(type: MethodLifetimeProbe.self)
+                return
+            }
+
+            let object = MethodLifetimeProbe()
+            _ = object.call(method: "probe")
+            object.free()
+            assertNil(object.handle)
+            assertEqual(observed?.calls, 1)
+
+            unregister(type: MethodLifetimeProbe.self)
+            assertFalse(ClassDB.classExists(class: name))
+            assertNil(observed, "Method capture outlived its class registration")
+        }
+    }
+
+    public func testClassInfoMethodLifetime() {
+        checkLifetime { name, capture in
+            ClassInfo<MethodLifetimeProbe>(name: name).registerMethod(
+                name: "probe", flags: .default, returnValue: nil, arguments: []
+            ) { _ in
+                { _ in
+                    capture.calls += 1
+                    return nil
+                }
+            }
+        }
+    }
+
+    public func testBridgedMethodLifetime() {
+        checkLifetime { name, capture in
+            _registerMethod(className: name, name: "probe", flags: .default, returnValue: nil, arguments: []) { _, _ in
+                capture.calls += 1
+                return nil
+            }
+        }
+    }
+
+    public func testBridgedMethodLifetimeWithPtrcall() {
+        checkLifetime { name, capture in
+            _registerMethod(
+                className: name, name: "probe", flags: .default, returnValue: nil, arguments: [],
+                function: { _, _ in
+                    capture.calls += 1
+                    return nil
+                },
+                ptrFunction: { _, _, _, _ in }
+            )
+        }
+    }
+
+    public func testRefusedParentUnregisterKeepsMethodAlive() {
+        let parentName: StringName = "MethodLifetimeParent"
+        let childName: StringName = "MethodLifetimeChild"
+
+        register(type: MethodLifetimeParent.self)
+        defer {
+            if ClassDB.classExists(class: childName) {
+                unregister(type: MethodLifetimeChild.self)
+            }
+            if ClassDB.classExists(class: parentName) {
+                unregister(type: MethodLifetimeParent.self)
+            }
+        }
+
+        weak var observed: MethodCapture?
+        do {
+            let capture = MethodCapture()
+            observed = capture
+            _registerMethod(className: parentName, name: "probe", flags: .default, returnValue: nil, arguments: []) { _, _ in
+                capture.calls += 1
+                return nil
+            }
+        }
+
+        register(type: MethodLifetimeChild.self)
+        assertTrue(ClassDB.classExists(class: childName))
+
+        // Godot refuses to unregister a parent class while a subclass is still registered.
+        unregister(type: MethodLifetimeParent.self)
+        assertTrue(ClassDB.classExists(class: parentName), "Parent class should remain registered while child exists")
+        guard observed != nil else {
+            fail("Released parent method capture even though Godot refused unregistration")
+            return
+        }
+
+        let parent = MethodLifetimeParent()
+        _ = parent.call(method: "probe")
+        parent.free()
+        assertNil(parent.handle)
+        assertEqual(observed?.calls, 1)
+
+        let child = MethodLifetimeChild()
+        _ = child.call(method: "probe")
+        child.free()
+        assertNil(child.handle)
+        assertEqual(observed?.calls, 2)
+
+        unregister(type: MethodLifetimeChild.self)
+        assertFalse(ClassDB.classExists(class: childName))
+        assertNotNil(observed, "Unregistering child must not release parent method capture")
+
+        unregister(type: MethodLifetimeParent.self)
+        assertFalse(ClassDB.classExists(class: parentName))
+        assertNil(observed, "Parent method capture outlived its class registration")
+    }
+
+    public func testReentrantCleanupDuringUnregister() {
+        let outerName: StringName = "MethodLifetimeProbe"
+        let otherName: StringName = "OtherMethodLifetimeProbe"
+
+        register(type: MethodLifetimeProbe.self)
+        register(type: OtherMethodLifetimeProbe.self)
+        defer {
+            if ClassDB.classExists(class: outerName) {
+                unregister(type: MethodLifetimeProbe.self)
+            }
+            if ClassDB.classExists(class: otherName) {
+                unregister(type: OtherMethodLifetimeProbe.self)
+            }
+        }
+
+        weak var otherObserved: MethodCapture?
+        do {
+            let otherCapture = MethodCapture()
+            otherObserved = otherCapture
+            _registerMethod(className: otherName, name: "other_probe", flags: .default, returnValue: nil, arguments: []) { _, _ in
+                otherCapture.calls += 1
+                return nil
+            }
+        }
+
+        var reentered = false
+        var reentrantCalls = 0
+        weak var reentrantObserved: MethodCapture?
+        weak var outerObserved: ReentrantCapture?
+        do {
+            let outerCapture = ReentrantCapture {
+                reentered = true
+                do {
+                    let innerCapture = MethodCapture()
+                    reentrantObserved = innerCapture
+                    _registerMethod(className: otherName, name: "reentrant_probe", flags: .default, returnValue: nil, arguments: []) { _, _ in
+                        innerCapture.calls += 1
+                        return nil
+                    }
+                }
+                let other = OtherMethodLifetimeProbe()
+                _ = other.call(method: "reentrant_probe")
+                other.free()
+                reentrantCalls = reentrantObserved?.calls ?? 0
+                unregister(type: OtherMethodLifetimeProbe.self)
+            }
+            outerObserved = outerCapture
+            _registerMethod(className: outerName, name: "outer_probe", flags: .default, returnValue: nil, arguments: []) { _, _ in
+                _ = outerCapture
+                return nil
+            }
+        }
+
+        unregister(type: MethodLifetimeProbe.self)
+        assertTrue(reentered, "Expected captured object's deinit to run during unregistration")
+        assertEqual(reentrantCalls, 1)
+        assertFalse(ClassDB.classExists(class: outerName))
+        assertFalse(ClassDB.classExists(class: otherName))
+        assertNil(outerObserved, "Outer method capture outlived its class registration")
+        assertNil(otherObserved, "Reentrantly unregistered class capture was not released")
+        assertNil(reentrantObserved, "Reentrantly registered method capture outlived its class registration")
     }
 }

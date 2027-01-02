@@ -114,7 +114,9 @@ final class GodotMainActorExecutor: SerialExecutor, @unchecked Sendable {
     /// How long a drain waits for resumed tasks still on their way to this executor.  They
     /// normally arrive within a fraction of a millisecond. A longer delay means the global
     /// executor's threads are all busy, and waiting for them would only stall the frame.
-    static let arrivalTimeout: TimeInterval = 0.005
+    ///
+    /// Only tests change it, on Godot's main thread, which is also where drains read it.
+    nonisolated(unsafe) static var arrivalTimeout: TimeInterval = 0.005
 
     private enum PumpState {
         /// No pump; the next job requests one.
@@ -161,12 +163,15 @@ final class GodotMainActorExecutor: SerialExecutor, @unchecked Sendable {
         condition.unlock()
 
         // Deferred calls are safe to queue from any thread, until the engine starts to
-        // delete its message queue.
-        if requestPump && canDeferRelease {
-            Callable { _ in
-                GodotMainActorExecutor.shared.installPump()
-                return nil
-            }.callDeferred()
+        // delete its message queue. The check and the call happen under `freeLock` (see `setCanDeferRelease`).
+        if requestPump {
+            freeLock.withLockVoid {
+                guard canDeferReleaseLocked() else { return }
+                Callable { _ in
+                    GodotMainActorExecutor.shared.installPump()
+                    return nil
+                }.callDeferred()
+            }
         }
     }
 

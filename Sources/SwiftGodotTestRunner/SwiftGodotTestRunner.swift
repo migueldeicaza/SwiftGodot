@@ -74,14 +74,81 @@ struct SwiftGodotTestRunner {
         return process.terminationStatus
     }
 
+    /// Resolves a user-supplied Godot path (either a binary or a macOS `.app` bundle).
+    static func resolveGodotPath(_ rawPath: String) -> String? {
+        let fm = FileManager.default
+        if fm.isExecutableFile(atPath: rawPath) {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: rawPath, isDirectory: &isDir), !isDir.boolValue {
+                return rawPath
+            }
+        }
+        let bundleExecutable = (rawPath as NSString).appendingPathComponent("Contents/MacOS/Godot")
+        if fm.isExecutableFile(atPath: bundleExecutable) {
+            return bundleExecutable
+        }
+        return nil
+    }
+
+    static func parseArguments(_ args: [String]) -> (ignoreGodotExitCode: Bool, traits: [String], godotOverride: String?) {
+        var ignoreGodotExitCode = false
+        var traits: [String] = []
+        var godotOverride: String? = nil
+
+        var index = 1
+        while index < args.count {
+            let arg = args[index]
+            if arg == "--ignore-godot-exit-code" {
+                ignoreGodotExitCode = true
+            } else if arg == "--traits" {
+                guard index + 1 < args.count else {
+                    print("      Missing value for --traits")
+                    exit(1)
+                }
+                index += 1
+                traits.append(contentsOf: args[index].split(separator: ",").map(String.init).filter { !$0.isEmpty })
+            } else if arg.hasPrefix("--traits=") {
+                let value = String(arg.dropFirst("--traits=".count))
+                traits.append(contentsOf: value.split(separator: ",").map(String.init).filter { !$0.isEmpty })
+            } else if arg == "--godot" {
+                guard index + 1 < args.count else {
+                    print("      Missing value for --godot")
+                    exit(1)
+                }
+                index += 1
+                godotOverride = args[index]
+            } else if arg.hasPrefix("--godot=") {
+                godotOverride = String(arg.dropFirst("--godot=".count))
+            }
+            index += 1
+        }
+        return (ignoreGodotExitCode, traits, godotOverride)
+    }
+
     static func main() async {
         // Temporary CI workaround for Godot crashes during shutdown.
         // Without this option, a nonzero Godot exit code still fails the run.
-        let ignoreGodotExitCode = CommandLine.arguments.contains("--ignore-godot-exit-code")
+        let parsed = parseArguments(CommandLine.arguments)
+        let ignoreGodotExitCode = parsed.ignoreGodotExitCode
+        let traits = parsed.traits
         let projectPath = "Tests/SwiftGodotTestProject"
         let resultsPath = "Tests/SwiftGodotTestProject/test_results.json"
         let extensionTarget = "SwiftGodotTestExtension"
         let buildConfiguration = "debug"
+
+        let godotPath: String
+        if let requested = parsed.godotOverride ?? ProcessInfo.processInfo.environment["GODOT"], !requested.isEmpty {
+            guard let resolved = resolveGodotPath(requested) else {
+                print("      Godot executable not found at: \(requested)")
+                exit(1)
+            }
+            godotPath = resolved
+        } else if let found = findExecutable("godot") {
+            godotPath = found
+        } else {
+            print("      Godot not found in PATH (pass --godot <path> or set GODOT)")
+            exit(1)
+        }
 
         print("SwiftGodot Test Runner")
         print(String(repeating: "=", count: 60))
@@ -95,6 +162,8 @@ struct SwiftGodotTestRunner {
         print("  Results path:      \(absoluteResultsPath)")
         print("  Extension target:  \(extensionTarget)")
         print("  Build config:      \(buildConfiguration)")
+        print("  Traits:            \(traits.isEmpty ? "none" : traits.joined(separator: ", "))")
+        print("  Godot binary:      \(godotPath)")
 
         // Find swift executable from PATH
         guard let swiftPath = findExecutable("swift") else {
@@ -108,7 +177,11 @@ struct SwiftGodotTestRunner {
         for product in products {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: swiftPath)
-            process.arguments = ["build", "--product", product, "-c", buildConfiguration]
+            var buildArguments = ["build", "--product", product, "-c", buildConfiguration]
+            if !traits.isEmpty {
+                buildArguments.append(contentsOf: ["--traits", traits.joined(separator: ",")])
+            }
+            process.arguments = buildArguments
             process.currentDirectoryURL = URL(fileURLWithPath: cwd)
             process.standardOutput = FileHandle.standardOutput
             process.standardError = FileHandle.standardError
@@ -236,20 +309,31 @@ struct SwiftGodotTestRunner {
         print("      Copied \(copiedRuntime) Swift runtime DLLs")
         #endif
 
-        // Find godot
-        guard let godotPath = findExecutable("godot") else {
-            print("      Godot not found in PATH")
-            exit(1)
-        }
-
         // 3. Import project (needed to register the extension's nodes, e.g.
         //    TestRunnerNode, before the main scene loads).
         print("\n[3/5] Importing Godot project...")
-        _ = runGodot(
+        // Load the extension at startup, even on the first import. If the file
+        // scan finds it later, Godot can generate its docs during shutdown.
+        let cache = "\(absoluteProjectPath)/.godot"
+        let extensionList = "\(cache)/extension_list.cfg"
+        if !fm.fileExists(atPath: extensionList) {
+            do {
+                try fm.createDirectory(atPath: cache, withIntermediateDirectories: true)
+                try "res://SwiftTests.gdextension\n".write(toFile: extensionList, atomically: true, encoding: .utf8)
+            } catch {
+                print("      Could not create the extension list: \(error)")
+                exit(1)
+            }
+        }
+        let importExitCode = runGodot(
             godotPath,
             arguments: ["--headless", "--import", "--path", absoluteProjectPath],
             cwd: absoluteProjectPath
         )
+        guard importExitCode == 0 else {
+            print("      Godot import failed with code: \(importExitCode)")
+            exit(importExitCode)
+        }
         print("      Import successful")
 
         // 4. Launch Godot to run the tests. The orchestrator writes the results

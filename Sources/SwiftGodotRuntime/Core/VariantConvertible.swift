@@ -318,7 +318,7 @@ public protocol _GodotBridgeableEnum:
     RawRepresentable
 where RawValue == Int64 {
     /// Fully-qualified enum name used by Godot's PropertyInfo.
-    static var _godotEnumName: String { get }
+    static func _godotEnumName() -> String
 }
 
 public extension _GodotBridgeableEnum {
@@ -369,7 +369,7 @@ public extension _GodotBridgeableEnum {
         _propInfoDefault(
             propertyType: .int,
             name: name,
-            className: StringName(_godotEnumName),
+            className: StringName(_godotEnumName()),
             hint: hint,
             hintStr: hintStr,
             usage: (usage ?? .default).union(.classIsEnum)
